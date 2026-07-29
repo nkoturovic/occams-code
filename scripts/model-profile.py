@@ -13,7 +13,7 @@ Per-project overrides: use .opencode/oh-my-opencode-slim.jsonc
 
 Why this exists:
   - Most of the generated config is repetitive boilerplate
-  - Editing 9 presets × 8 role entries by hand is error-prone
+  - Editing 10 presets × 8 role entries by hand is error-prone
   - When models change, you update one mapping file, regenerate, deploy
 
 Design (Occam's Code):
@@ -175,6 +175,11 @@ PRESET_ROLE_PREFIXES: dict[str, dict[str, list[str | dict[str, str]]]] = {
         "librarian": [{"id": "openai/gpt-5.6-terra", "variant": "xhigh"}],
         "fixer": [{"id": "openai/gpt-5.6-sol", "variant": "xhigh"}],
     },
+    "glm-alibaba": {
+        "orchestrator": [{"id": "openai/gpt-5.6-sol", "variant": "xhigh"}],
+        "librarian": [{"id": "openai/gpt-5.6-terra", "variant": "xhigh"}],
+        "fixer": [{"id": "openai/gpt-5.6-sol", "variant": "xhigh"}],
+    },
     "kimi": {
         "orchestrator": ["openai/gpt-5.6-sol-fast-high"],
     },
@@ -227,6 +232,11 @@ COUNCIL_PRESETS: dict[str, dict[str, dict[str, Any]]] = {
         },
         "reviewer-2": {"model": "openai/gpt-5.5-fast", "variant": "xhigh"},
         "reviewer-3": {"model": "deepseek/deepseek-v4-pro", "variant": "max"},
+    },
+    "glm-alibaba": {
+        "reviewer-1": {"model": "alibaba-token-plan/glm-5.2", "variant": "max"},
+        "reviewer-2": {"model": "openai/gpt-5.6-sol", "variant": "xhigh"},
+        "reviewer-3": {"model": "openrouter/anthropic/claude-sonnet-4.6"},
     },
 }
 

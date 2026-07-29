@@ -1169,6 +1169,144 @@
         "mcps": [],
         "temperature": 0.2
       }
+    },
+    "glm-alibaba": {
+      "orchestrator": {
+        "model": [
+          "alibaba-token-plan/glm-5.2",
+          {
+            "id": "openai/gpt-5.6-sol",
+            "variant": "xhigh"
+          },
+          "deepseek/deepseek-v4-pro",
+          "openrouter/deepseek/deepseek-v4-pro",
+          "openrouter/qwen/qwen3-coder:free"
+        ],
+        "variant": "max",
+        "skills": [
+          "*"
+        ],
+        "mcps": [
+          "web-search-prime",
+          "websearch"
+        ],
+        "temperature": 0.8
+      },
+      "oracle": {
+        "model": [
+          "openai/gpt-5.6-sol",
+          "deepseek/deepseek-v4-pro",
+          "anthropic/claude-opus-4-7",
+          "openrouter/deepseek/deepseek-v4-pro",
+          "openrouter/anthropic/claude-sonnet-4.6"
+        ],
+        "variant": "max",
+        "skills": [],
+        "mcps": [
+          "web-search-prime",
+          "websearch",
+          "context7"
+        ],
+        "temperature": 0.2
+      },
+      "explorer": {
+        "model": [
+          "openai/gpt-5.6-terra",
+          "zai-coding-plan/glm-5.2",
+          "openrouter/google/gemini-3.5-flash",
+          "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+          "openrouter/qwen/qwen3-coder:free"
+        ],
+        "variant": "xhigh",
+        "skills": [],
+        "mcps": [
+          "context7",
+          "gh_grep"
+        ],
+        "temperature": 0.1
+      },
+      "librarian": {
+        "model": [
+          "alibaba-token-plan/glm-5.2",
+          {
+            "id": "openai/gpt-5.6-terra",
+            "variant": "xhigh"
+          },
+          "zai-coding-plan/glm-5.2",
+          "deepseek/deepseek-v4-pro",
+          "openrouter/google/gemini-3.5-flash"
+        ],
+        "variant": "max",
+        "skills": [],
+        "mcps": [
+          "web-search-prime",
+          "websearch",
+          "context7",
+          "gh_grep"
+        ],
+        "temperature": 0.8
+      },
+      "fixer": {
+        "model": [
+          "openai/gpt-5.6-sol",
+          "kimi-for-coding/kimi-k3-1m",
+          "deepseek/deepseek-v4-pro",
+          "openrouter/deepseek/deepseek-v4-pro",
+          "openrouter/qwen/qwen3-coder:free"
+        ],
+        "variant": "xhigh",
+        "skills": [],
+        "mcps": [
+          "context7"
+        ],
+        "temperature": 0.2
+      },
+      "designer": {
+        "model": [
+          "openai/gpt-5.6-terra",
+          "openrouter/moonshotai/kimi-k3",
+          "openrouter/google/gemini-3.5-flash",
+          "anthropic/claude-sonnet-4-6",
+          "openrouter/qwen/qwen3-coder:free"
+        ],
+        "variant": "xhigh",
+        "skills": [
+          "agent-browser"
+        ],
+        "mcps": [
+          "web-search-prime",
+          "websearch",
+          "context7",
+          "zai_vision"
+        ],
+        "temperature": 0.6
+      },
+      "observer": {
+        "model": [
+          "openai/gpt-5.6-terra",
+          "openrouter/moonshotai/kimi-k3",
+          "openrouter/google/gemini-3.5-flash",
+          "anthropic/claude-sonnet-4-6",
+          "openrouter/qwen/qwen3-coder:free"
+        ],
+        "variant": "xhigh",
+        "skills": [
+          "video-analysis",
+          "lecture-notes",
+          "audio-analysis"
+        ],
+        "mcps": [
+          "zai_vision"
+        ],
+        "temperature": 0.2
+      },
+      "council": {
+        "model": "deepseek/deepseek-v4-pro",
+        "variant": "max",
+        "skills": [],
+        "mcps": [],
+        "temperature": 1.0
+      }
     }
   },
   "fallback": {
@@ -1270,6 +1408,19 @@
         "reviewer-3": {
           "model": "deepseek/deepseek-v4-pro",
           "variant": "max"
+        }
+      },
+      "glm-alibaba": {
+        "reviewer-1": {
+          "model": "alibaba-token-plan/glm-5.2",
+          "variant": "max"
+        },
+        "reviewer-2": {
+          "model": "openai/gpt-5.6-sol",
+          "variant": "xhigh"
+        },
+        "reviewer-3": {
+          "model": "openrouter/anthropic/claude-sonnet-4.6"
         }
       },
       "openai-fast": {

@@ -35,10 +35,12 @@ lead. For thinking-mode models, use these rules:
 
 ## Global model switch (applies everywhere)
 
-Valid presets (9): `balanced`, `cheap`, `deepseek`, `premium`, `custom`, `openai`, `openai-fast`, `kimi`, `qwen`.
+Valid presets (10): `balanced`, `cheap`, `deepseek`, `premium`, `custom`, `openai`, `openai-fast`, `kimi`, `qwen`, `glm-alibaba`.
 Valid agents: `orchestrator`, `oracle`, `designer`, `explorer`, `librarian`, `fixer`, `observer`.
 
 `openai-fast` is the opt-in ChatGPT OAuth Fast/Priority sibling of `openai`; model roles, capabilities, reasoning, fallbacks, and council stay identical.
+
+`glm-alibaba` mirrors `custom` but uses `alibaba-token-plan/glm-5.2` (Alibaba Token Plan billing via /connect) instead of `zai-coding-plan/glm-5.2` (Z.AI billing) — same GLM-5.2 model, different provider.
 
 1. **Edit** `~/.config/opencode/model-profile.jsonc` — change `model` and `temperature` for the target agent in the target preset using values found above.
 2. **Run** the generator:

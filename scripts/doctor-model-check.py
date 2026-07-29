@@ -166,7 +166,8 @@ def check_reasoning(core: dict) -> tuple[int, int]:
 
 
 QWEN_MODEL_REF = "alibaba-token-plan/qwen3.8-max-preview"
-BUILTIN_MODEL_REFS = {QWEN_MODEL_REF}
+GLM_ALIBABA_MODEL_REF = "alibaba-token-plan/glm-5.2"
+BUILTIN_MODEL_REFS = {QWEN_MODEL_REF, GLM_ALIBABA_MODEL_REF}
 
 
 def collect_valid_models(core: dict) -> set[str]:
@@ -305,7 +306,7 @@ OPENAI_FAST_SPEC = {
 
 EXPECTED_PRESETS = {
     "custom", "balanced", "premium", "deepseek", "cheap", "openai",
-    "openai-fast", "kimi", "qwen",
+    "openai-fast", "kimi", "qwen", "glm-alibaba",
 }
 EXPECTED_CORE_MODEL_COUNT = 21
 EXPECTED_CUSTOM_PROVIDER_COUNT = 4
@@ -368,6 +369,11 @@ QWEN_COUNCIL_SPEC = {
         "model": "deepseek/deepseek-v4-pro",
         "variant": "max",
     },
+}
+GLM_ALIBABA_COUNCIL_SPEC = {
+    "reviewer-1": {"model": GLM_ALIBABA_MODEL_REF, "variant": "max"},
+    "reviewer-2": {"model": "openai/gpt-5.6-sol", "variant": "xhigh"},
+    "reviewer-3": {"model": "openrouter/anthropic/claude-sonnet-4.6"},
 }
 
 
@@ -489,12 +495,12 @@ def check_kimi_profile(
     presets = slim.get("presets", {})
     council_presets = slim.get("council", {}).get("presets", {})
     require(
-        "exact nine agent presets",
+        "exact ten agent presets",
         isinstance(presets, dict) and set(presets) == EXPECTED_PRESETS,
         f"expected {sorted(EXPECTED_PRESETS)}",
     )
     require(
-        "exact nine council presets",
+        "exact ten council presets",
         isinstance(council_presets, dict)
         and set(council_presets) == EXPECTED_PRESETS,
         f"expected {sorted(EXPECTED_PRESETS)}",
@@ -773,12 +779,12 @@ def check_qwen_profile(
     presets = slim.get("presets", {})
     council_presets = slim.get("council", {}).get("presets", {})
     require(
-        "exact nine agent presets for Qwen",
+        "exact ten agent presets for Qwen",
         isinstance(presets, dict) and set(presets) == EXPECTED_PRESETS,
         f"expected {sorted(EXPECTED_PRESETS)}",
     )
     require(
-        "exact nine council presets for Qwen",
+        "exact ten council presets for Qwen",
         isinstance(council_presets, dict)
         and set(council_presets) == EXPECTED_PRESETS,
         f"expected {sorted(EXPECTED_PRESETS)}",
@@ -835,7 +841,7 @@ def check_qwen_profile(
     qwen_selector_paths = {
         path: value
         for path, value in collect_string_paths(slim)
-        if value.startswith("alibaba-token-plan/")
+        if value == QWEN_MODEL_REF
     }
     expected_selector_paths = {
         "presets.qwen.orchestrator.model[0]": QWEN_MODEL_REF,
@@ -896,6 +902,143 @@ def check_qwen_profile(
     if expected_default is not None:
         require(
             "expected Qwen-support default preset",
+            slim.get("preset") == expected_default
+            and slim.get("council", {}).get("default_preset") == expected_default,
+            f"expected top-level and council default {expected_default!r}",
+        )
+
+    return errors, warnings
+
+
+def check_glm_alibaba_profile(
+    core: dict,
+    slim: dict,
+    *,
+    expected_default: str | None = None,
+) -> tuple[int, int]:
+    """Validate the built-in GLM-Alibaba preset (GLM-5.2 via Alibaba Token Plan).
+
+    GLM-5.2 is the same model as the Z.AI `custom` lead, served through the
+    built-in Alibaba Token Plan adapter (/connect) instead of the Z.AI provider.
+    The preset mirrors `custom` except for the GLM source: GLM leads the
+    orchestrator and librarian (max variant, 0.8 temperature) and reviewer-1,
+    while the non-GLM roles use OpenAI Sol/Terra and DeepSeek council.
+    """
+    errors = warnings = 0
+
+    def require(label: str, predicate: bool, detail: str) -> None:
+        nonlocal errors, warnings
+        errors, warnings = check(
+            "CRITICAL", label, predicate, detail, errors, warnings
+        )
+
+    def first_model(entry: dict) -> str | None:
+        value = entry.get("model") if isinstance(entry, dict) else None
+        if isinstance(value, list) and value:
+            first = value[0]
+            return first.get("id") if isinstance(first, dict) else first
+        return value if isinstance(value, str) else None
+
+    def collect_string_paths(value, path: str = "") -> list[tuple[str, str]]:
+        found = []
+        if isinstance(value, str):
+            found.append((path, value))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                found.extend(collect_string_paths(item, f"{path}[{index}]"))
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                child = f"{path}.{key}" if path else key
+                found.extend(collect_string_paths(item, child))
+        return found
+
+    providers = core.get("provider", {})
+    require(
+        "built-in GLM-Alibaba adds no explicit core provider",
+        isinstance(providers, dict) and "alibaba-token-plan" not in providers,
+        "GLM-5.2 is served by the built-in Alibaba Token Plan adapter via "
+        "/connect; no explicit alibaba-token-plan provider block is allowed",
+    )
+
+    presets = slim.get("presets", {})
+    council_presets = slim.get("council", {}).get("presets", {})
+    require(
+        "exact ten agent presets for GLM-Alibaba",
+        isinstance(presets, dict) and set(presets) == EXPECTED_PRESETS,
+        f"expected {sorted(EXPECTED_PRESETS)}",
+    )
+    require(
+        "exact ten council presets for GLM-Alibaba",
+        isinstance(council_presets, dict)
+        and set(council_presets) == EXPECTED_PRESETS,
+        f"expected {sorted(EXPECTED_PRESETS)}",
+    )
+
+    glm = presets.get("glm-alibaba", {}) if isinstance(presets, dict) else {}
+    expected_roles = {
+        "orchestrator": (GLM_ALIBABA_MODEL_REF, "max", 0.8),
+        "oracle": ("openai/gpt-5.6-sol", "max", 0.2),
+        "explorer": ("openai/gpt-5.6-terra", "xhigh", 0.1),
+        "librarian": (GLM_ALIBABA_MODEL_REF, "max", 0.8),
+        "fixer": ("openai/gpt-5.6-sol", "xhigh", 0.2),
+        "designer": ("openai/gpt-5.6-terra", "xhigh", 0.6),
+        "observer": ("openai/gpt-5.6-terra", "xhigh", 0.2),
+        "council": ("deepseek/deepseek-v4-pro", "max", 1.0),
+    }
+    require(
+        "exact GLM-Alibaba preset roles",
+        isinstance(glm, dict) and set(glm) == set(expected_roles),
+        f"expected roles {sorted(expected_roles)}",
+    )
+    for role, (expected_model, expected_variant, expected_temperature) in expected_roles.items():
+        entry = glm.get(role, {}) if isinstance(glm, dict) else {}
+        require(
+            f"GLM-Alibaba {role} primary model",
+            first_model(entry) == expected_model,
+            f"expected {expected_model}",
+        )
+        require(
+            f"GLM-Alibaba {role} variant",
+            entry.get("variant") == expected_variant,
+            f"expected {expected_variant}",
+        )
+        require(
+            f"GLM-Alibaba {role} temperature",
+            entry.get("temperature") == expected_temperature,
+            f"expected {expected_temperature}",
+        )
+
+    require(
+        "exact GLM-Alibaba council composition",
+        council_presets.get("glm-alibaba") == GLM_ALIBABA_COUNCIL_SPEC
+        if isinstance(council_presets, dict) else False,
+        "expected GLM-5.2 max, GPT-5.6 Sol xhigh, and Claude Sonnet 4.6",
+    )
+
+    glm_selector_paths = {
+        path: value
+        for path, value in collect_string_paths({
+            "preset": glm,
+            "council": council_presets.get("glm-alibaba", {})
+            if isinstance(council_presets, dict) else {},
+        })
+        if value == GLM_ALIBABA_MODEL_REF
+    }
+    expected_selector_paths = {
+        "preset.orchestrator.model[0]": GLM_ALIBABA_MODEL_REF,
+        "preset.librarian.model[0]": GLM_ALIBABA_MODEL_REF,
+        "council.reviewer-1.model": GLM_ALIBABA_MODEL_REF,
+    }
+    require(
+        "exact built-in GLM-Alibaba selector paths",
+        glm_selector_paths == expected_selector_paths,
+        "use alibaba-token-plan/glm-5.2 exactly at orchestrator, librarian, and "
+        f"reviewer-1; got {glm_selector_paths}",
+    )
+
+    if expected_default is not None:
+        require(
+            "expected GLM-Alibaba-support default preset",
             slim.get("preset") == expected_default
             and slim.get("council", {}).get("default_preset") == expected_default,
             f"expected top-level and council default {expected_default!r}",
@@ -1503,6 +1646,10 @@ def run_self_test() -> int:
     assert default_qwen_council == QWEN_COUNCIL_SPEC, (
         "default Qwen council drifted from the exact Fast/Priority contract"
     )
+    default_glm_alibaba_council = generator.build_council(None)["presets"]["glm-alibaba"]
+    assert default_glm_alibaba_council == GLM_ALIBABA_COUNCIL_SPEC, (
+        "default GLM-Alibaba council drifted from the exact GLM/Sol/Claude contract"
+    )
 
     def collect_openai_gpt_refs(value) -> list[str]:
         if isinstance(value, str):
@@ -1539,6 +1686,12 @@ def run_self_test() -> int:
         public_core, public_slim, expected_default=expected_default
     )
     assert public_qwen_errors == 0, "valid public Qwen profile was rejected"
+    public_glm_alibaba_errors, _ = check_glm_alibaba_profile(
+        public_core, public_slim, expected_default=expected_default
+    )
+    assert public_glm_alibaba_errors == 0, (
+        "valid public GLM-Alibaba profile was rejected"
+    )
 
     def assert_omo_mutation_rejected(name: str, edit) -> None:
         mutated_core = copy.deepcopy(public_core)
@@ -1648,14 +1801,43 @@ def run_self_test() -> int:
     for mutation_name, edit in qwen_mutations.items():
         assert_qwen_mutation_rejected(mutation_name, edit)
 
+    def assert_glm_alibaba_mutation_rejected(name: str, edit) -> None:
+        mutated_core = copy.deepcopy(public_core)
+        mutated_slim = copy.deepcopy(public_slim)
+        edit(mutated_core, mutated_slim)
+        with contextlib.redirect_stdout(io.StringIO()):
+            mutation_errors, _ = check_glm_alibaba_profile(
+                mutated_core, mutated_slim, expected_default=expected_default
+            )
+        assert mutation_errors > 0, f"GLM-Alibaba mutation was accepted: {name}"
+
+    glm_alibaba_mutations = {
+        "missing agent preset": lambda _core, slim: slim["presets"].pop("cheap"),
+        "missing council preset": lambda _core, slim: slim["council"]["presets"].pop("cheap"),
+        "explicit Alibaba provider": lambda core, _slim: core["provider"].update({"alibaba-token-plan": {"npm": "@ai-sdk/openai-compatible", "models": {}}}),
+        "orchestrator lead drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["orchestrator"]["model"].__setitem__(0, "zai-coding-plan/glm-5.2"),
+        "orchestrator variant drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["orchestrator"].update(variant="high"),
+        "orchestrator temperature drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["orchestrator"].update(temperature=1.0),
+        "librarian lead drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["librarian"]["model"].__setitem__(0, "zai-coding-plan/glm-5.2"),
+        "librarian temperature drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["librarian"].update(temperature=1.0),
+        "oracle support drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["oracle"].update(temperature=0.3),
+        "fixer lead drift": lambda _core, slim: slim["presets"]["glm-alibaba"]["fixer"]["model"].__setitem__(0, "zai-coding-plan/glm-5.2"),
+        "reviewer-1 model drift": lambda _core, slim: slim["council"]["presets"]["glm-alibaba"]["reviewer-1"].update(model="zai-coding-plan/glm-5.2"),
+        "reviewer-1 variant drift": lambda _core, slim: slim["council"]["presets"]["glm-alibaba"]["reviewer-1"].update(variant="high"),
+        "council reviewer-2 drift": lambda _core, slim: slim["council"]["presets"]["glm-alibaba"]["reviewer-2"].update(model="openai/gpt-5.6-sol-fast"),
+    }
+    for mutation_name, edit in glm_alibaba_mutations.items():
+        assert_glm_alibaba_mutation_rejected(mutation_name, edit)
+
     print(
         "Self-test passed: absent/partial gating, 19 Fast parity mutations, "
         "16 directional mutations, exact dedupe map, agent/council alias mapping, "
         "stable-first ordering, byte-identical generator output modes, null-variant "
         f"semantics, {len(omo_mutations)} omo 2.2.8 contract mutations, exact "
-        "default Kimi/Qwen councils, exact nine-preset public config, "
-        f"{len(kimi_mutations)} Kimi negative mutations, and "
-        f"{len(qwen_mutations)} Qwen negative mutations."
+        "default Kimi/Qwen/GLM-Alibaba councils, exact ten-preset public config, "
+        f"{len(kimi_mutations)} Kimi negative mutations, "
+        f"{len(qwen_mutations)} Qwen negative mutations, and "
+        f"{len(glm_alibaba_mutations)} GLM-Alibaba negative mutations."
     )
     return 0
 
@@ -1867,6 +2049,15 @@ def main() -> int:
 
     # ── Built-in Qwen exact preset and Kimi structural parity ──
     e, w = check_qwen_profile(
+        core,
+        slim,
+        expected_default=args.expected_default,
+    )
+    total_errors += e
+    total_warnings += w
+
+    # ── Built-in GLM-Alibaba exact preset (GLM-5.2 via Alibaba Token Plan) ──
+    e, w = check_glm_alibaba_profile(
         core,
         slim,
         expected_default=args.expected_default,

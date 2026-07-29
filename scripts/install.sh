@@ -157,6 +157,20 @@ if [[ "$UNATTENDED" -eq 1 ]]; then
       PROVIDERS="${PROVIDERS:+$PROVIDERS,}deepseek"
     fi
   fi
+  if [[ "$PRESET" == "glm-alibaba" ]]; then
+    if [[ "$PROVIDERS" != *"qwen"* ]]; then
+      echo -e "${YELLOW}Note: glm-alibaba preset requires Alibaba/Qwen. Adding to providers.${RESET}" >&2
+      PROVIDERS="${PROVIDERS:+$PROVIDERS,}qwen"
+    fi
+    if [[ "$PROVIDERS" != *"openai"* ]]; then
+      echo -e "${YELLOW}Note: glm-alibaba preset uses OpenAI support roles. Adding to providers.${RESET}" >&2
+      PROVIDERS="${PROVIDERS:+$PROVIDERS,}openai"
+    fi
+    if [[ "$PROVIDERS" != *"deepseek"* ]]; then
+      echo -e "${YELLOW}Note: glm-alibaba preset uses direct DeepSeek fallbacks/council. Adding to providers.${RESET}" >&2
+      PROVIDERS="${PROVIDERS:+$PROVIDERS,}deepseek"
+    fi
+  fi
 fi
 
 # ── Header ───────────────────────────────────────────────────────────
@@ -238,6 +252,7 @@ if [[ "$UNATTENDED" -eq 0 ]]; then
     openai)    _def_num=6 ;;
     kimi)      _def_num=8 ;;
     qwen)      _def_num=9 ;;
+    glm-alibaba) _def_num=10 ;;
     *)         _def_num=1 ;;
   esac
 
@@ -251,6 +266,7 @@ if [[ "$UNATTENDED" -eq 0 ]]; then
   echo "  7) openai-fast (opt-in OAuth Fast/Priority; increased usage)"
   echo "  8) kimi       $([[ "$_rec" == "kimi" ]] && echo -e "${GREEN}(recommended)${RESET}" || echo "") (K3 1M + OpenAI support roles)"
   echo "  9) qwen       $([[ "$_rec" == "qwen" ]] && echo -e "${GREEN}(recommended)${RESET}" || echo "") (Qwen 3.8 Max Preview xhigh + OpenAI support roles)"
+  echo " 10) glm-alibaba $([[ "$_rec" == "glm-alibaba" ]] && echo -e "${GREEN}(recommended)${RESET}" || echo "") (GLM-5.2 via Alibaba Token Plan + OpenAI support roles)"
   read -rp "  Enter number [$_def_num]: " _q2 < /dev/tty
   _q2="${_q2:-$_def_num}"
   case "$_q2" in
@@ -262,6 +278,7 @@ if [[ "$UNATTENDED" -eq 0 ]]; then
     7) PRESET="openai-fast" ;;
     8) PRESET="kimi" ;;
     9) PRESET="qwen" ;;
+    10) PRESET="glm-alibaba" ;;
     *) PRESET="balanced" ;;
   esac
   echo -e "  ${GREEN}→${RESET} $PRESET"
@@ -296,6 +313,20 @@ if [[ "$UNATTENDED" -eq 0 ]]; then
     fi
     if [[ "$PROVIDERS" != *"deepseek"* ]]; then
       echo -e "  ${YELLOW}⚠${RESET} The qwen preset uses direct DeepSeek fallbacks/council. Adding deepseek to providers."
+      PROVIDERS="${PROVIDERS:+$PROVIDERS,}deepseek"
+    fi
+  fi
+  if [[ "$PRESET" == "glm-alibaba" ]]; then
+    if [[ "$PROVIDERS" != *"qwen"* ]]; then
+      echo -e "  ${YELLOW}⚠${RESET} The glm-alibaba preset requires Alibaba/Qwen. Adding qwen to providers."
+      PROVIDERS="${PROVIDERS:+$PROVIDERS,}qwen"
+    fi
+    if [[ "$PROVIDERS" != *"openai"* ]]; then
+      echo -e "  ${YELLOW}⚠${RESET} The glm-alibaba preset uses OpenAI support roles. Adding openai to providers."
+      PROVIDERS="${PROVIDERS:+$PROVIDERS,}openai"
+    fi
+    if [[ "$PROVIDERS" != *"deepseek"* ]]; then
+      echo -e "  ${YELLOW}⚠${RESET} The glm-alibaba preset uses direct DeepSeek fallbacks/council. Adding deepseek to providers."
       PROVIDERS="${PROVIDERS:+$PROVIDERS,}deepseek"
     fi
   fi
@@ -361,7 +392,7 @@ fi
 # Validate preset before summary/dry-run.
 if [[ -n "${PRESET:-}" ]]; then
   case "$PRESET" in
-    custom|balanced|cheap|premium|deepseek|openai|openai-fast|kimi|qwen) ;;
+    custom|balanced|cheap|premium|deepseek|openai|openai-fast|kimi|qwen|glm-alibaba) ;;
     *) echo -e "${RED}Error: unknown preset '$PRESET'${RESET}" >&2; exit 1 ;;
   esac
 fi
