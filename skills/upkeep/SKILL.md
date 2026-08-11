@@ -38,13 +38,27 @@ Record current state before changing anything.
    ```bash
    opencode --version
    plugin_spec="$(jq -r '.plugin[] | select(startswith("oh-my-opencode-slim@"))' ~/.config/opencode/opencode.json)"
-    cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/opencode"
-    plugin_cache="$cache_root/packages/$plugin_spec/node_modules/oh-my-opencode-slim"
-    node -p "require(process.argv[1] + '/package.json').version" "$plugin_cache"
-   opencode debug config | grep plugin_origins
+   cache_root="$(opencode debug paths | awk '$1 == "cache" {print $2}')"
+   plugin_cache="$cache_root/packages/$plugin_spec/node_modules/oh-my-opencode-slim"
+   node -p "require(process.argv[1] + '/package.json').version" "$plugin_cache"
    ```
-   Read the exact configured spec first. The cache directory must match that
-   exact pin; never substitute an `@latest` cache path.
+   The exact current contract is OpenCode host 1.18.16, root
+   `@opencode-ai/plugin`/`@opencode-ai/sdk` exactly 1.18.16,
+   `oh-my-opencode-slim` exactly 2.2.11, and OMO-managed nested plugin/SDK
+   exactly 1.18.13 — root and nested intentionally differ; never assert they
+   are equal.
+   Discover the cache root with `opencode debug paths` (unique `cache` line,
+   then append `packages`) — never hardcode a platform path. Read the exact
+   configured spec first. The cache directory must match that exact pin; never
+   substitute an `@latest` cache path. If the active exact cache does not exist
+   yet (fresh upgrade), force non-LLM host resolution from an empty directory:
+   `OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode --print-logs --log-level INFO agent list`.
+   Plugin load is fail-open, so exit code alone is insufficient — the output
+   must list `orchestrator` and the expected OMO agents. Validate only the
+   active exact-version cache directory; older exact caches are normal rollback
+   state — retain them, and remove only a corrupt active exact directory.
+   `opencode debug config` alone is weak evidence because it can print the
+   configured spec after a fail-open load.
 3. **npm latest**: with explicit user approval for the network query, run
    `npm view oh-my-opencode-slim version`.
 4. **Repo states**: `git -C ~/personal/repos/occams-code status --short` and `git -C ~/personal/repos/occams-agentic status --short`
@@ -79,6 +93,12 @@ Apply changes to live `~/.config/opencode` first.
   `python3 scripts/model-profile.py model-profile.jsonc oh-my-opencode-slim.json`
 - Keep provider timeouts and output caps as deliberate mitigations; do not silently revert.
 - Launcher edits (`bin/oc`): keep multiplexer detection covering all supported backends (tmux/zellij/herdr).
+- Package-manager behavior: probe the selected standard Bun for real
+  operability, not mere PATH presence. Where standard Bun is incompatible
+  (e.g. local SIGILL), the official `@oven/bun-linux-x64-baseline@1.3.9`
+  binary is a working fallback for `bun add --exact` installs and
+  `bun install --frozen-lockfile` validation; npm `--save-exact` refreshes the
+  npm path (`package-lock.json`).
 - After any approved package resolution or install, immediately run
   `git status --short` and inspect the focused diffs for `package.json`,
   `package-lock.json`, `opencode.json`, and `tui.json`. Stop before continuing if
@@ -95,8 +115,22 @@ OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=131072 python3 scripts/doctor-model-check
 jq empty opencode.json oh-my-opencode-slim.json tui.json
 bash -n bin/oc
 bin/oc --doctor
-opencode debug config > /tmp/upkeep-debug.json               # confirm plugin_origins spec
+OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode --print-logs --log-level INFO agent list  # run from an empty dir; output must list orchestrator + expected OMO agents
+opencode debug config > /tmp/upkeep-debug.json               # secondary only — plugin_origins spec is weak evidence (fail-open load)
 ```
+
+Installed package/runtime checklist (all must pass):
+
+- [ ] Root `package.json` pins are exact: `oh-my-opencode-slim` 2.2.11,
+  `@opencode-ai/plugin` 1.18.16, `@opencode-ai/sdk` 1.18.16.
+- [ ] At least one supported lock exists (`package-lock.json` or `bun.lock`),
+  and every lock present validates against the exact pins (Bun locks record
+  bare root 1.18.16 and OMO-nested 1.18.13 entries separately).
+- [ ] Installed root manifests under `node_modules` match those pins.
+- [ ] The active managed-cache manifest is exactly 2.2.11, its entrypoint
+  loads, and its nested plugin/SDK graph is exactly 1.18.13.
+- [ ] Older exact-version cache directories remain untouched rollback state.
+- [ ] Strict doctor passes: `python3 scripts/doctor-model-check.py --require-runtime-cache`.
 
 Optional deeper checks:
 
@@ -104,7 +138,7 @@ Optional deeper checks:
 - `/loop` command registration visible in `opencode debug config`.
 - Stale-string grep across live docs (Phase 5).
 
-For omo-slim 2.2.8 background verification, terminal jobs automatically
+For omo-slim 2.2.11 background verification, terminal jobs automatically
 lifecycle-reconcile after their result is injected, but the Orchestrator must
 still consume and verify the result. Do not call the removed `reconcile_task`
 tool. Calling `task()` with an active task ID or alias must fail; queue amendments

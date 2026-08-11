@@ -18,12 +18,32 @@ The installer is interactive by default and asks you exactly the right questions
 | `curl` | Downloads, MCP requests | usually preinstalled |
 | `git` | Plugin install, repo ingest, wiki versioning | `apt install git` / `brew install git` |
 | `bash` ≥ 4.0 | `oc` launcher uses bash 4 features | macOS: `brew install bash` (system bash is 3.2) |
+| [OpenCode](https://opencode.ai) exactly 1.18.16 | Host binary the plugin graph pins against | see <https://opencode.ai/docs/install> |
+| `npm` or `bun` (operational) | Installs the exact plugin + root OpenCode graph and optional CLIs | `apt install npm` / `brew install bun` |
+
+The installer checks these before making any changes and exits fatally if
+`opencode` is missing from PATH, if `opencode --version` cannot run, or if the
+host version is not exactly 1.18.16; it also requires `python3` ≥ 3.10 (the
+doctor/generator use 3.10+ syntax). Package-manager selection is read-only
+and happens before any mutation: an existing lock owns the graph
+(`package-lock.json` → npm, `bun.lock` → bun); with no lock, the first
+operational PM by preference (bun, then npm) is chosen — real operability is
+probed, not just PATH presence. If BOTH locks exist, each must already pin
+the exact target graph (`oh-my-opencode-slim@2.2.11`, root
+`@opencode-ai/plugin`/`@opencode-ai/sdk@1.18.16`, and the independent
+OMO-nested plugin/SDK `1.18.13` graph); a stale or ambiguous pair
+is refused before any change — delete one lock and re-run its exact install,
+or refresh both locks to the exact pins (see `skills/upkeep`). Once a package
+command has begun mutating state there is no cross-PM fallback: a selected-PM
+failure stops the install with an actionable message, and no pre-existing
+lock is deleted or overwritten to enable a fallback. A preserved
+`opencode.json` pinning anything other than exactly `oh-my-opencode-slim@2.2.11`
+is likewise refused before any change.
 
 ### Optional but recommended
 
 | Tool | Purpose |
 |------|---------|
-| `npm` or `bun` | Installs `oh-my-opencode-slim` plugin and optional CLIs |
 | `nix` | Cleanest path for whisper.cpp transcription (Linux/WSL) |
 | `fzf` | Nicer interactive picker (not required) |
 | `crontab` | Weekly log cleanup |
@@ -46,11 +66,11 @@ You need **at least one** provider. The default `balanced` preset works with jus
 
 The `kimi` preset uses intrinsic-max Kimi K3 1M for the orchestrator, GPT-5.6 Sol Fast high for the fixer and other OpenAI OAuth support roles, GPT-5.5 Fast xhigh for the oracle, and direct DeepSeek fallbacks/council. The local selector `kimi-for-coding/kimi-k3-1m` maps to the canonical direct API wire ID `k3`, not `k3[1m]`. The declared 1M/128K metadata is expected for entitled plans, but no successful request above 262K tokens has been locally proven. Every GPT route in the preset and council uses Fast/Priority transport. Select Kimi, OpenAI, and DeepSeek; the installer adds any missing provider when `kimi` is selected. The repository and unattended default remains `balanced`.
 
-The `qwen` preset is structurally derived from the public `kimi` preset, replacing only its direct Kimi orchestrator and reviewer with `alibaba-token-plan/qwen3.8-max-preview` at explicit `xhigh`. There is no stable `qwen3.8-max` alias, and the Qwen lead has no explicit temperature: the server default/clamp yields 0.6, while a role-level temperature would also propagate to fallback models. OpenCode 1.18.4/models.dev supplies the preferred built-in OpenAI-compatible adapter, base URL, 1,000,000-token context, 131,072-token output, text/image/video input, and low/medium/xhigh variants; 983,616 is a manual-client cap, not the built-in model limit. Do not add an Alibaba provider block to `opencode.json`, and do not copy the official manual `@ai-sdk/anthropic` + `/compatible-mode/v1` recipe over the built-in integration: it conflicts with Qwen's protocol-specific endpoint table and creates a separate provider. `/connect` writes provider-keyed credentials to `~/.local/share/opencode/auth.json`, outside the repository, so the installer never asks for a Qwen secret. One minimal live empty-directory `--pure` canary with the exact preview ID and `--variant xhigh` identified `qwen3.8-max-preview` and returned exactly `QWEN_CANARY_OK`, proving stored `/connect` auth, built-in routing, preview-ID acceptance, and a response. It did not test long context, vision/video, tools, or large reasoning consumption. GPT-5.5 Fast xhigh remains Oracle, Sol Fast high remains every support role/chair, and the council remains Qwen xhigh + GPT-5.5 Fast xhigh + DeepSeek V4 Pro max. Select Qwen, OpenAI, and DeepSeek; the installer adds missing routing providers. The repository and unattended default remains `balanced`.
+The `qwen` preset is structurally derived from the public `kimi` preset, replacing only its direct Kimi orchestrator and reviewer with `alibaba-token-plan/qwen3.8-max-preview` at explicit `xhigh`. There is no stable `qwen3.8-max` alias, and the Qwen lead has no explicit temperature: the server default/clamp yields 0.6, while a role-level temperature would also propagate to fallback models. OpenCode 1.18.16's built-in catalog (`models.opencode.ai`) supplies the preferred built-in OpenAI-compatible adapter, base URL, 1,000,000-token context, 131,072-token output, text/image/video input, and low/medium/xhigh variants; 983,616 is a manual-client cap, not the built-in model limit. Do not add an Alibaba provider block to `opencode.json`, and do not copy the official manual `@ai-sdk/anthropic` + `/compatible-mode/v1` recipe over the built-in integration: it conflicts with Qwen's protocol-specific endpoint table and creates a separate provider. `/connect` writes provider-keyed credentials to `~/.local/share/opencode/auth.json`, outside the repository, so the installer never asks for a Qwen secret. One minimal live empty-directory `--pure` canary with the exact preview ID and `--variant xhigh` identified `qwen3.8-max-preview` and returned exactly `QWEN_CANARY_OK`, proving stored `/connect` auth, built-in routing, preview-ID acceptance, and a response. It did not test long context, vision/video, tools, or large reasoning consumption. GPT-5.5 Fast xhigh remains Oracle, Sol Fast high remains every support role/chair, and the council remains Qwen xhigh + GPT-5.5 Fast xhigh + DeepSeek V4 Pro max. Select Qwen, OpenAI, and DeepSeek; the installer adds missing routing providers. The repository and unattended default remains `balanced`.
 
 Fresh installs provision the bundled K3 model, profile, and generated config directly. Existing installations keep preserve-only user configs unchanged. If those configs predate Kimi support, merge or sync bundled `config/opencode.json`, `config/model-profile.jsonc`, and `config/oh-my-opencode-slim.json` before selecting `--preset kimi`; the installer preflight fails safely instead of overwriting them.
 
-Qwen uses the built-in OpenCode provider and therefore adds no core provider object. Existing preserve-only configs must still contain the Qwen profile/generated configuration and required OpenAI/DeepSeek routes. The installer availability preflight accepts both supported lead layouts: public Qwen xhigh orchestrator + GPT-5.5 Fast xhigh Oracle, or live Sol Fast high orchestrator + Qwen xhigh Oracle. Public CI doctor checks remain strict to the public/source layout. If existing configs predate Qwen support or are malformed, merge or sync the same three bundled config files before selecting `--preset qwen`; preflight fails safely without overwriting anything.
+Qwen uses the built-in OpenCode provider and therefore adds no core provider object. Existing preserve-only configs must still contain the Qwen profile/generated configuration and required OpenAI/DeepSeek routes. The installer availability preflight is public-only: it accepts exactly the public lead layout (Qwen xhigh orchestrator + GPT-5.5 Fast xhigh Oracle). Running the public installer against a preserved private live-layout configuration refuses safely before any change. If existing configs predate Qwen support or are malformed, merge or sync the same three bundled config files before selecting `--preset qwen`; preflight fails safely without overwriting anything.
 
 ---
 
@@ -75,7 +95,7 @@ cd .. && git clone https://github.com/nkoturovic/occams-code.git && cd occams-co
 The installer asks:
 
 1. **Which API providers** will you use? (OpenRouter / DeepSeek / Anthropic / Z.AI / Kimi / OpenAI / Alibaba Qwen — multi-select)
-2. **Default preset** (`balanced` / `cheap` / `deepseek` / `premium` / `custom` / `openai` / `openai-fast` / `kimi` / `qwen`) — interactively recommended from providers; Alibaba Qwen recommends `qwen` and adds its required OpenAI + DeepSeek routes, Kimi + OpenAI + DeepSeek recommends `kimi`, and OpenAI alone recommends normal `openai` (unattended default: `balanced`)
+2. **Default preset** (`balanced` / `cheap` / `deepseek` / `premium` / `custom` / `openai` / `openai-fast` / `kimi` / `qwen` / `glm-alibaba`) — interactively recommended from providers; Alibaba Qwen recommends `qwen` and adds its required OpenAI + DeepSeek routes, Kimi + OpenAI + DeepSeek recommends `kimi`, and OpenAI alone recommends normal `openai`; `glm-alibaba` is opt-in (never auto-recommended) and adds its required Alibaba Qwen + OpenAI + DeepSeek routes (unattended default: `balanced`)
 3. **Z.AI MCPs** — only asked if you selected Z.AI; adds `zai_vision` + `web-search-prime` MCP blocks with `{env:Z_AI_API_KEY}` placeholder (your key is stored in `~/.config/secrets/env`)
 4. **Optional CLIs** — `defuddle`, `agent-browser`, Obsidian
 5. **Weekly cron** for log cleanup
@@ -89,7 +109,7 @@ After install, set up your API keys. Occam's Code uses **two complementary secre
 | Store | Path | Read by | Format |
 |-------|------|---------|--------|
 | **OpenCode auth** | `~/.local/share/opencode/auth.json` | OpenCode itself (per-provider) | JSON |
-| **Shared env-secrets** | `~/.config/secrets/env` | Scripts (`analyze-video.py`, `transcribe`), MCPs (Exa websearch), HF model downloads | shell `export VAR=...` |
+| **Shared env-secrets** | `~/.config/secrets/env` | Scripts (`analyze-video.py`, `transcribe`), Z.AI MCPs, HF model downloads | shell `export VAR=...` |
 
 The installer's **step 7** writes the shared env-secrets file — it prompts for each selected key-based provider's API key (input hidden), writes them to `~/.config/secrets/env` (mode 600), then ensures `~/.profile` sources the file. It does not prompt for OpenAI or Alibaba Qwen. Run `/connect` inside OpenCode for OpenAI OAuth and Alibaba/Qwen provider-keyed API auth; OpenCode stores those credentials in user state outside the repository. OpenCode's own `auth.json` can otherwise be created by running `opencode` once or by writing it manually:
 
@@ -122,7 +142,6 @@ export OPENROUTER_API_KEY="sk-or-v1-..."
 # export Z_AI_API_KEY="..."
 # export KIMI_API_KEY="..."
 # export HF_TOKEN="hf_..."           # for transcribe model downloads, MCP integrations
-# export EXA_API_KEY="..."           # for websearch MCP higher quotas
 EOF
 chmod 600 ~/.config/secrets/env
 # Ensure ~/.profile sources it (sourced by both bash + zsh login shells):
@@ -131,6 +150,32 @@ grep -qF '.config/secrets/env' ~/.profile || \
 ```
 
 A template lives at [`config/secrets-env.example`](config/secrets-env.example).
+
+**Managed env grammar.** The file supports only blank lines, `#` comments, and
+plain line-based `[export] VAR=value` assignments — no shell expressions. The
+installer validates it before any mutation: an active non-empty
+`EXA_API_KEY` assignment, or any non-comment line mentioning `EXA_API_KEY`
+outside that grammar, refuses the install with the value never printed,
+sourced, or deleted.
+
+**Web search needs no API key.** OpenCode 1.18.16's built-in `websearch` uses
+hosted Exa in keyless mode — but only while `EXA_API_KEY` is unset: a
+non-empty exported value is honored by appending `?exaApiKey=<key>` to the
+hosted Exa MCP URL. The `oc` launcher unsets an inherited `EXA_API_KEY` after
+the shared env load, the installer refuses before any mutation while one is
+set in the environment or actively assigned in `~/.config/secrets/env` (it
+never prints, sources, or deletes the value), and `oc --doctor` flags a
+non-empty value as CRITICAL. The deterministic launcher/install
+environment sets two variables (e.g. in `~/.profile`):
+
+```bash
+export OPENCODE_ENABLE_EXA=1           # registers hosted Exa search
+export OPENCODE_WEBSEARCH_PROVIDER=exa # pins routing; without it OpenCode picks per session
+```
+
+The installer persists both `OPENCODE_ENABLE_EXA=1` and
+`OPENCODE_WEBSEARCH_PROVIDER=exa`; manual setups must keep both set so search
+routing stays deterministic.
 
 **Verify a key works** (saves debugging):
 
@@ -175,7 +220,7 @@ OCCAM_SETUP_PATH=1 \
 | Variable | Values | Default |
 |----------|--------|---------|
 | `OCCAM_PROVIDERS` | csv: `openrouter,deepseek,anthropic,zai,kimi,openai,qwen` | `openrouter` |
-| `OCCAM_PRESET` | `balanced` / `cheap` / `deepseek` / `premium` / `custom` / `openai` / `openai-fast` / `kimi` / `qwen` | `balanced` |
+| `OCCAM_PRESET` | `balanced` / `cheap` / `deepseek` / `premium` / `custom` / `openai` / `openai-fast` / `kimi` / `qwen` / `glm-alibaba` | `balanced` |
 | `OCCAM_ENABLE_ZAI_MCPS` | `0` / `1` | `0` |
 | `OCCAM_ZAI_API_KEY` | string | (hard-fail in unattended if `_ENABLE_ZAI_MCPS=1` and empty) |
 | `OCCAM_INSTALL_DEFUDDLE` | `0` / `1` | `1` |
@@ -189,10 +234,9 @@ OCCAM_SETUP_PATH=1 \
 | `OCCAM_ANTHROPIC_KEY` | string | (interactive) |
 | `OCCAM_KIMI_KEY` | string | (interactive) |
 | `OCCAM_HF_TOKEN` | string | (interactive, optional) |
-| `OCCAM_EXA_API_KEY` | string | (interactive, optional) |
 | `OCCAM_OPENCODE_DIR` | path | `$HOME/.config/opencode` |
 
-**CLI flags** (override env vars): `--preset NAME`, `--providers CSV`, `--no-defuddle`, `--no-agent-browser`, `--no-obsidian`, `--no-cron`, `--no-path`, `--enable-zai`, `--zai-key KEY`, `--dry-run` (preview without writing), `--unattended`.
+**CLI flags** (override env vars): `--preset NAME`, `--providers CSV`, `--no-defuddle`, `--no-agent-browser`, `--no-obsidian`, `--no-cron`, `--no-path`, `--enable-zai`, `--zai-key KEY`, `--dry-run` (preview without writing), `--unattended`. For the six boolean toggles an explicit CLI flag always wins; the matching `OCCAM_*` env var only supplies the default when the flag is absent (`OCCAM_SETUP_SECRETS` has no flag and keeps its env behavior).
 
 Preview the opt-in Fast preset without writing:
 
@@ -214,9 +258,9 @@ Preview the Qwen preset and its preserve-only configuration preflight without ne
 
 There is no `OCCAM_QWEN_KEY`: authenticate Alibaba Qwen through `/connect` after installation.
 
-The installer is idempotent: re-running skips files that already exist (no destructive overwrites of your customizations). It installs exact `oh-my-opencode-slim@2.2.8`; when Z.AI MCPs are enabled, their generated local command uses exact `@z_ai/mcp-server@0.1.4`. `bin/oc`, `scripts/*`, and `commands/*` are always overwritten so upstream fixes propagate; user-editable files (`AGENTS.md`, `opencode.json`, `oh-my-opencode-slim.json`, `model-profile.jsonc`) are preserved if they exist.
+The installer is idempotent: re-running skips files that already exist (no destructive overwrites of your customizations). It installs exact `oh-my-opencode-slim@2.2.11`; when Z.AI MCPs are enabled, their generated local command uses exact `@z_ai/mcp-server@0.1.4`. `bin/oc`, `scripts/*`, and `commands/*` are always overwritten so upstream fixes propagate; user-editable files (`AGENTS.md`, `opencode.json`, `oh-my-opencode-slim.json`, `model-profile.jsonc`) are preserved if they exist.
 
-In omo-slim 2.2.8, terminal background jobs lifecycle-reconcile automatically
+In omo-slim 2.2.11, terminal background jobs lifecycle-reconcile automatically
 after result injection, but the result must still be consumed and verified. Do
 not call the removed `reconcile_task` tool, and do not resume or amend an active
 task ID or alias. Queue amendments until terminal, then resume only sessions
@@ -263,8 +307,12 @@ cp -r skills/codemap         ~/.config/opencode/skills/
 cp -r skills/simplify        ~/.config/opencode/skills/
 cp -r skills/clonedeps       ~/.config/opencode/skills/
 
-# Plugin
-cd ~/.config/opencode && npm install oh-my-opencode-slim@2.2.8   # or 'bun install oh-my-opencode-slim@2.2.8'
+# Plugin + exact root OpenCode plugin/SDK graph (pick one PM)
+cd ~/.config/opencode && npm install --save-exact \
+    oh-my-opencode-slim@2.2.11 @opencode-ai/plugin@1.18.16 @opencode-ai/sdk@1.18.16
+# or, with Bun:
+cd ~/.config/opencode && bun add --exact \
+    oh-my-opencode-slim@2.2.11 @opencode-ai/plugin@1.18.16 @opencode-ai/sdk@1.18.16
 
 # Obsidian-skills bundle (optional)
 mkdir -p ~/.opencode/skills
@@ -274,6 +322,15 @@ git clone --depth=1 https://github.com/kepano/obsidian-skills ~/.opencode/skills
 echo 'export PATH="$HOME/.config/opencode/bin:$PATH"' >> ~/.bashrc   # or ~/.zshrc
 source ~/.bashrc
 ```
+
+Install the full root graph with one of the two commands shown: installing
+`oh-my-opencode-slim` alone leaves the root `@opencode-ai/plugin` and
+`@opencode-ai/sdk` unpinned instead of exact 1.18.16. npm needs `--save-exact`
+(it otherwise defaults to caret ranges); Bun's equivalent is `bun add --exact`.
+The selected package manager creates its own lock (`package-lock.json` or
+`bun.lock`): at least one supported lock must exist, and every lock present
+must match these exact pins. A fresh install needs only one package manager's
+lock; an existing setup that retains both locks must refresh and validate both.
 
 Set the default preset:
 
@@ -286,7 +343,7 @@ jq '.preset = "balanced"' ~/.config/opencode/oh-my-opencode-slim.json > /tmp/c.j
 
 ## Z.AI MCPs
 
-The default config ships `zai_vision` and `web-search-prime` MCPs as enabled. They require `Z_AI_API_KEY` to be set in your environment (the config uses `{env:Z_AI_API_KEY}` template). Without the key, they fail silently — the agent falls back to the built-in multimodal observer and Exa websearch.
+The default config ships `zai_vision` and `web-search-prime` MCPs as enabled. They require `Z_AI_API_KEY` to be set in your environment (the config uses `{env:Z_AI_API_KEY}` template). Without the key, they fail silently — the agent falls back to the built-in multimodal observer and the built-in `websearch` (hosted Exa).
 
 To activate, set the key:
 
@@ -401,13 +458,12 @@ crontab -l | grep -v cleanup-logs.sh | crontab -
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
 | `bash: bin/oc: bash 4 required` | macOS bash 3.2 | `brew install bash`; see [macOS Bash 5](#macos-bash-5) |
-| `Config not found: oh-my-opencode-slim.json` | Plugin install failed | `cd ~/.config/opencode && npm install oh-my-opencode-slim@2.2.8` |
+| `Config not found: oh-my-opencode-slim.json` | Plugin install failed | `cd ~/.config/opencode && npm install --save-exact oh-my-opencode-slim@2.2.11 @opencode-ai/plugin@1.18.16 @opencode-ai/sdk@1.18.16` |
 | `jq: command not found` | jq missing | `apt install jq` / `brew install jq` |
 | Models not loading | Auth.json missing or invalid | `cat ~/.local/share/opencode/auth.json \| jq .` should succeed |
 | `oc --doctor` says wiki structure incomplete | Wiki dirs missing | Re-run occams-agentic `./bin/bootstrap.sh` |
 | `defuddle` not in PATH after install | npm prefix not in PATH | Installer auto-symlinks to `~/.local/bin/`; ensure that's in your PATH |
 | Z.AI MCPs show as "disabled" in `oc` | `Z_AI_API_KEY` not set in environment | Check `~/.config/secrets/env` has `export Z_AI_API_KEY="..."`, then `source ~/.profile` |
 | `analyze-video.py: OPENROUTER_API_KEY not set` | Shell hasn't sourced `~/.config/secrets/env` | `source ~/.profile` in current shell, or open a new terminal |
-| websearch MCP returns "rate limited" | Free Exa tier exhausted | Set `EXA_API_KEY` in `~/.config/secrets/env` |
 
 For more, see `~/.agents/wiki/concepts/troubleshooting.md` if your wiki includes the troubleshooting page.

@@ -18,12 +18,15 @@ Exit codes:
 
 import json
 import os
+import re
 import sys
 import argparse
 import contextlib
 import copy
 import importlib.util
 import io
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -170,6 +173,29 @@ GLM_ALIBABA_MODEL_REF = "alibaba-token-plan/glm-5.2"
 BUILTIN_MODEL_REFS = {QWEN_MODEL_REF, GLM_ALIBABA_MODEL_REF}
 
 
+def presets_section(slim: dict) -> tuple[dict, int, int]:
+    """Normalize the top-level presets section for all consumers.
+
+    Returns (presets_dict, errors, warnings). A missing key yields {} so the
+    ten-preset assertions report the absence; a present-but-malformed value
+    (null, list, string, …) yields one clean CRITICAL instead of a traceback.
+    """
+    errors = warnings = 0
+    if not isinstance(slim, dict) or "presets" not in slim:
+        return {}, errors, warnings
+    raw = slim["presets"]
+    if isinstance(raw, dict):
+        return raw, errors, warnings
+    errors, warnings = check(
+        "CRITICAL",
+        "malformed presets section",
+        False,
+        f"expected an object of preset entries; got {type(raw).__name__}",
+        errors, warnings,
+    )
+    return {}, errors, warnings
+
+
 def collect_valid_models(core: dict) -> set[str]:
     """Build set of 'providerId/modelId' strings from opencode.json."""
     valid = set(BUILTIN_MODEL_REFS)
@@ -190,6 +216,9 @@ def check_referential_integrity(core: dict, slim: dict) -> tuple[int, int]:
     """
     errors = warnings = 0
     valid = collect_valid_models(core)
+    agent_presets, e, w = presets_section(slim)
+    errors += e
+    warnings += w
 
     # council presets
     for preset_name, preset in slim.get("council", {}).get("presets", {}).items():
@@ -217,7 +246,7 @@ def check_referential_integrity(core: dict, slim: dict) -> tuple[int, int]:
                 )
 
     # agent presets (model may be a string or array of fallback models)
-    for preset_name, preset in slim.get("presets", {}).items():
+    for preset_name, preset in agent_presets.items():
         for agent_name, agent_cfg in preset.items():
             model_path = f"preset.{preset_name}.{agent_name}.model"
             refs, issues = normalize_model_ref(
@@ -310,13 +339,38 @@ EXPECTED_PRESETS = {
 }
 EXPECTED_CORE_MODEL_COUNT = 21
 EXPECTED_CUSTOM_PROVIDER_COUNT = 4
-OMO_VERSION = "2.2.8"
+EXPECTED_NPM_PROVIDER_MODEL_COUNT = 10
+OMO_VERSION = "2.2.11"
+PREVIOUS_OMO_VERSION = "2.2.8"
 OMO_PIN = f"oh-my-opencode-slim@{OMO_VERSION}"
 OMO_SCHEMA = (
     f"https://unpkg.com/oh-my-opencode-slim@{OMO_VERSION}/"
     "oh-my-opencode-slim.schema.json"
 )
-REMOVED_TOP_LEVEL_KEYS = {"tmux"}
+# Root OpenCode plugin/SDK graph and the intentionally different nested
+# plugin/SDK versions resolved inside the OMO package. Never assert that
+# root equals nested — they are separate contracts.
+EXPECTED_ROOT_OPENCODE_VERSION = "1.18.16"
+EXPECTED_NESTED_OPENCODE_VERSION = "1.18.13"
+OPENCODE_PACKAGES = ("@opencode-ai/plugin", "@opencode-ai/sdk")
+EXPECTED_FALLBACK = {"enabled": True, "maxRetries": 3}
+LEGACY_FALLBACK_KEYS = {"timeoutMs", "retryDelayMs", "retry_on_empty", "runtimeOverride"}
+EXPECTED_BACKGROUND_JOBS = {
+    "maxSessionsPerAgent": 2,
+    "readContextMinLines": 10,
+    "readContextMaxFiles": 8,
+}
+# Built-in websearch role matrix replacing the removed plugin websearch MCP.
+WEBSEARCH_PERMISSION_MATRIX = {
+    "orchestrator": "allow",
+    "oracle": "allow",
+    "designer": "allow",
+    "librarian": "allow",
+    "explorer": "deny",
+    "fixer": "deny",
+    "observer": "deny",
+}
+REMOVED_TOP_LEVEL_KEYS = {"tmux", "interview", "websearch"}
 REMOVED_COUNCIL_KEYS = {
     "councillor_execution_mode",
     "timeout",
@@ -382,7 +436,7 @@ def check_omo_contract(
     slim: dict,
     tui: dict | None = None,
 ) -> tuple[int, int]:
-    """Validate the exact omo-slim pin/schema and v2.2.8 config surface."""
+    """Validate the exact omo-slim pin/schema and v2.2.11 config surface."""
     errors = warnings = 0
 
     def require(label: str, predicate: bool, detail: str) -> None:
@@ -421,9 +475,31 @@ def check_omo_contract(
 
     removed_top_level = sorted(REMOVED_TOP_LEVEL_KEYS.intersection(slim))
     require(
-        "no removed omo-slim 2.2.8 top-level keys",
+        "no removed omo-slim top-level keys (tmux/interview/websearch)",
         not removed_top_level,
         f"removed keys present: {removed_top_level}",
+    )
+    require(
+        "optional webfetch block omitted (upstream defaults apply)",
+        "webfetch" not in slim,
+        "omit webfetch; the enhanced webfetch stays enabled by default",
+    )
+
+    fallback = slim.get("fallback", {})
+    require(
+        "exact fallback key set and values (enabled+maxRetries)",
+        fallback == EXPECTED_FALLBACK,
+        f"expected exactly {EXPECTED_FALLBACK}; got {fallback!r}",
+    )
+    legacy_fallback = sorted(
+        LEGACY_FALLBACK_KEYS.intersection(fallback)
+        if isinstance(fallback, dict) else []
+    )
+    require(
+        "no legacy fallback keys removed in omo-slim 2.2.11",
+        not legacy_fallback,
+        "2.2.11 silently strips these before strict parsing; their presence "
+        f"must still be rejected: {legacy_fallback}",
     )
 
     council = slim.get("council", {})
@@ -432,27 +508,85 @@ def check_omo_contract(
         if isinstance(council, dict) else REMOVED_COUNCIL_KEYS
     )
     require(
-        "no removed omo-slim 2.2.8 council keys",
+        "no removed omo-slim council keys",
         not removed,
         f"removed keys present: {removed}",
     )
     background_jobs = slim.get("backgroundJobs", {})
+    require(
+        "exact backgroundJobs configured values (2/10/8)",
+        background_jobs == EXPECTED_BACKGROUND_JOBS,
+        "preserve the configured maxSessionsPerAgent/readContext values; "
+        f"got {background_jobs!r}",
+    )
     require(
         "backgroundJobs.strategy omitted (schema default latest)",
         isinstance(background_jobs, dict) and "strategy" not in background_jobs,
         "omit strategy; do not adopt checkpoint-compatible without cache telemetry",
     )
     require(
-        "backgroundJobs.maxRetainedSnapshots omitted (no retention)",
+        "backgroundJobs.maxRetainedSnapshots omitted (schema default 20)",
         isinstance(background_jobs, dict)
         and "maxRetainedSnapshots" not in background_jobs,
-        "omit maxRetainedSnapshots to keep checkpoint retention disabled",
+        "omit maxRetainedSnapshots; the upstream default already retains 20 "
+        "snapshots per checkpoint cache epoch",
     )
     require(
         "backgroundJobs.continueOnIdle omitted (schema default false)",
         isinstance(background_jobs, dict) and "continueOnIdle" not in background_jobs,
-        "omit continueOnIdle to keep 2.2.8 idle continuation disabled",
+        "omit continueOnIdle to keep idle continuation disabled",
     )
+    new_background_fields = sorted(
+        {"maxContextLines", "wallClockTimeoutMs", "abortGraceMs"}
+        .intersection(background_jobs)
+        if isinstance(background_jobs, dict) else []
+    )
+    require(
+        "backgroundJobs 2.2.11 optional fields omitted (upstream defaults)",
+        not new_background_fields,
+        "omit maxContextLines/wallClockTimeoutMs/abortGraceMs so upstream "
+        f"defaults (50000/0/10000) apply; got {new_background_fields}",
+    )
+
+    presets, e, w = presets_section(slim)
+    errors += e
+    warnings += w
+    mcp_offenders = [
+        f"{preset_name}.{agent_name}"
+        for preset_name, preset in presets.items()
+        if isinstance(preset, dict)
+        for agent_name, entry in preset.items()
+        if isinstance(entry, dict)
+        and isinstance(entry.get("mcps"), list)
+        and "websearch" in entry["mcps"]
+    ]
+    require(
+        "no plugin websearch MCP in any agent mcps array",
+        not mcp_offenders,
+        "omo-slim 2.2.11 removed the plugin websearch MCP; offenders: "
+        f"{mcp_offenders}",
+    )
+    for preset_name, preset in presets.items():
+        if not isinstance(preset, dict):
+            continue
+        for role, expected_action in WEBSEARCH_PERMISSION_MATRIX.items():
+            entry = preset.get(role, {})
+            require(
+                f"permission.websearch={expected_action}: {preset_name}.{role}",
+                isinstance(entry, dict)
+                and entry.get("permission") == {"websearch": expected_action},
+                "exact built-in websearch matrix preserves the removed "
+                "plugin-MCP role capabilities",
+            )
+        for role, entry in preset.items():
+            if role in WEBSEARCH_PERMISSION_MATRIX or not isinstance(entry, dict):
+                continue
+            require(
+                f"no search permission override: {preset_name}.{role}",
+                "permission" not in entry,
+                "council/councillor roles need no override; omo-slim 2.2.11 "
+                "applies a later wildcard deny removing search from their tools",
+            )
     return errors, warnings
 
 
@@ -492,7 +626,9 @@ def check_kimi_profile(
                 found.extend(collect_string_paths(item, child))
         return found
 
-    presets = slim.get("presets", {})
+    presets, e, w = presets_section(slim)
+    errors += e
+    warnings += w
     council_presets = slim.get("council", {}).get("presets", {})
     require(
         "exact ten agent presets",
@@ -754,6 +890,12 @@ def check_qwen_profile(
         1 for provider in providers.values()
         if isinstance(provider, dict) and "npm" in provider
     ) if isinstance(providers, dict) else 0
+    npm_provider_model_count = sum(
+        len(provider.get("models", {}))
+        for provider in providers.values()
+        if isinstance(provider, dict) and "npm" in provider
+        and isinstance(provider.get("models"), dict)
+    ) if isinstance(providers, dict) else 0
     require(
         "exact public core model count",
         total_models == EXPECTED_CORE_MODEL_COUNT,
@@ -766,9 +908,16 @@ def check_qwen_profile(
         f"got {custom_provider_count}",
     )
     require(
+        "exact explicit npm-provider model count",
+        npm_provider_model_count == EXPECTED_NPM_PROVIDER_MODEL_COUNT,
+        f"expected {EXPECTED_NPM_PROVIDER_MODEL_COUNT} explicit models across "
+        f"npm providers; got {npm_provider_model_count}",
+    )
+    require(
         "built-in Qwen adds no explicit core provider",
         isinstance(providers, dict) and "alibaba-token-plan" not in providers,
-        "models.dev supplies the adapter, base URL, limits, and modalities; "
+        "models.opencode.ai (the OpenCode 1.18.16 catalog) supplies the "
+        "adapter, base URL, limits, and modalities; "
         "/connect writes provider-keyed credentials to "
         "~/.local/share/opencode/auth.json; one minimal live empty-directory "
         "--pure xhigh canary proved stored auth, built-in routing, exact preview "
@@ -776,7 +925,9 @@ def check_qwen_profile(
         "vision/video, tools, or large reasoning consumption",
     )
 
-    presets = slim.get("presets", {})
+    presets, e, w = presets_section(slim)
+    errors += e
+    warnings += w
     council_presets = slim.get("council", {}).get("presets", {})
     require(
         "exact ten agent presets for Qwen",
@@ -960,7 +1111,9 @@ def check_glm_alibaba_profile(
         "/connect; no explicit alibaba-token-plan provider block is allowed",
     )
 
-    presets = slim.get("presets", {})
+    presets, e, w = presets_section(slim)
+    errors += e
+    warnings += w
     council_presets = slim.get("council", {}).get("presets", {})
     require(
         "exact ten agent presets for GLM-Alibaba",
@@ -1091,7 +1244,9 @@ def check_openai_fast_parity(
         return set()
 
     models = core.get("provider", {}).get("openai", {}).get("models", {})
-    presets = slim.get("presets", {})
+    presets, e, w = presets_section(slim)
+    errors += e
+    warnings += w
     council_presets = slim.get("council", {}).get("presets", {})
     surfaces = {
         **{f"provider.{fast_id}": fast_id in models for fast_id in OPENAI_FAST_SPEC},
@@ -1553,6 +1708,20 @@ def run_self_test() -> int:
     assert generator.FAST_MODEL_DEDUPE_EQUIVALENCE == approved_dedupe
     assert generator.KIMI_COUNCIL_MODEL_ALIASES == approved_aliases
     assert generator.QWEN_COUNCIL_MODEL_ALIASES == approved_aliases
+    assert generator.OMO_VERSION == OMO_VERSION, (
+        f"generator targets {generator.OMO_VERSION}, doctor validates {OMO_VERSION}"
+    )
+    assert generator.WEBSEARCH_PERMISSIONS == WEBSEARCH_PERMISSION_MATRIX, (
+        "generator websearch permission matrix drifted from the doctor contract"
+    )
+    generated_fallback = generator.build_full_config({"presets": {}})["fallback"]
+    assert generated_fallback == EXPECTED_FALLBACK, (
+        f"generator fallback drifted: {generated_fallback!r}"
+    )
+    generated_background = generator.build_full_config({"presets": {}})["backgroundJobs"]
+    assert generated_background == EXPECTED_BACKGROUND_JOBS, (
+        f"generator backgroundJobs drifted: {generated_background!r}"
+    )
 
     with tempfile.TemporaryDirectory(prefix="model-profile-self-test-") as tmp:
         tmp_path = Path(tmp)
@@ -1677,7 +1846,9 @@ def run_self_test() -> int:
     public_omo_errors, _ = check_omo_contract(
         public_core, public_slim, public_tui
     )
-    assert public_omo_errors == 0, "valid public omo-slim 2.2.8 contract was rejected"
+    assert public_omo_errors == 0, (
+        f"valid public omo-slim {OMO_VERSION} contract was rejected"
+    )
     public_errors, _ = check_kimi_profile(
         public_core, public_slim, expected_default=expected_default
     )
@@ -1706,25 +1877,70 @@ def run_self_test() -> int:
 
     omo_mutations = {
         "stale core pin": lambda core, _slim, _tui: core.update(
-            plugin=["oh-my-opencode-slim@2.2.7"]
+            plugin=[f"oh-my-opencode-slim@{PREVIOUS_OMO_VERSION}"]
         ),
         "stale TUI pin": lambda _core, _slim, tui: tui.update(
-            plugin=["oh-my-opencode-slim@2.2.7"]
+            plugin=[f"oh-my-opencode-slim@{PREVIOUS_OMO_VERSION}"]
         ),
         "stale schema": lambda _core, slim, _tui: slim.update(
-            {"$schema": "https://unpkg.com/oh-my-opencode-slim@2.2.7/oh-my-opencode-slim.schema.json"}
+            {"$schema": f"https://unpkg.com/oh-my-opencode-slim@{PREVIOUS_OMO_VERSION}/oh-my-opencode-slim.schema.json"}
         ),
         "removed top-level tmux": lambda _core, slim, _tui: slim.update(
             tmux={"enabled": True}
+        ),
+        "removed top-level interview": lambda _core, slim, _tui: slim.update(
+            interview={"maxQuestions": 2}
+        ),
+        "removed top-level plugin websearch": lambda _core, slim, _tui: slim.update(
+            websearch={"provider": "exa"}
+        ),
+        "explicit optional webfetch": lambda _core, slim, _tui: slim.update(
+            webfetch={"enabled": True}
+        ),
+        **{
+            f"legacy fallback key {key}": (
+                lambda _core, slim, _tui, legacy_key=key: slim["fallback"].update(
+                    {legacy_key: 1}
+                )
+            )
+            for key in sorted(LEGACY_FALLBACK_KEYS)
+        },
+        "fallback chains key": lambda _core, slim, _tui: slim["fallback"].update(
+            chains={"orchestrator": ["test/one"]}
+        ),
+        "fallback value drift": lambda _core, slim, _tui: slim["fallback"].update(
+            maxRetries=5
+        ),
+        "plugin websearch MCP value": lambda _core, slim, _tui: (
+            slim["presets"]["balanced"]["orchestrator"]["mcps"].append("websearch")
+        ),
+        "search allow denied on orchestrator": lambda _core, slim, _tui: (
+            slim["presets"]["balanced"]["orchestrator"]
+            .update(permission={"websearch": "deny"})
+        ),
+        "search deny granted on explorer": lambda _core, slim, _tui: (
+            slim["presets"]["balanced"]["explorer"]
+            .update(permission={"websearch": "allow"})
+        ),
+        "search permission missing on fixer": lambda _core, slim, _tui: (
+            slim["presets"]["balanced"]["fixer"].pop("permission")
+        ),
+        "search permission widened on oracle": lambda _core, slim, _tui: (
+            slim["presets"]["balanced"]["oracle"]
+            .update(permission={"websearch": "allow", "webfetch": "allow"})
+        ),
+        "search override on council role": lambda _core, slim, _tui: (
+            slim["presets"]["balanced"]["council"]
+            .update(permission={"websearch": "deny"})
         ),
         "explicit background strategy": (
             lambda _core, slim, _tui: slim["backgroundJobs"].update(
                 strategy="latest"
             )
         ),
-        "retained background snapshots": (
+        "explicit background snapshot count": (
             lambda _core, slim, _tui: slim["backgroundJobs"].update(
-                maxRetainedSnapshots=1
+                maxRetainedSnapshots=20
             )
         ),
         "idle background continuation": (
@@ -1732,6 +1948,19 @@ def run_self_test() -> int:
                 continueOnIdle=True
             )
         ),
+        "configured background value drift": (
+            lambda _core, slim, _tui: slim["backgroundJobs"].update(
+                maxSessionsPerAgent=3
+            )
+        ),
+        **{
+            f"optional background field {key}": (
+                lambda _core, slim, _tui, field=key: slim["backgroundJobs"].update(
+                    {field: 1}
+                )
+            )
+            for key in ("maxContextLines", "wallClockTimeoutMs", "abortGraceMs")
+        },
         **{
             f"removed council key {key}": (
                 lambda _core, slim, _tui, removed_key=key: slim["council"].update(
@@ -1829,17 +2058,771 @@ def run_self_test() -> int:
     for mutation_name, edit in glm_alibaba_mutations.items():
         assert_glm_alibaba_mutation_rejected(mutation_name, edit)
 
+    def build_bun_lock(
+        path: Path,
+        *,
+        root_version: str = EXPECTED_ROOT_OPENCODE_VERSION,
+        nested_version: str = EXPECTED_NESTED_OPENCODE_VERSION,
+        omo_version: str = OMO_VERSION,
+        include_omo: bool = True,
+        include_nested: bool = True,
+    ) -> None:
+        """Realistic bun.lock JSONC: trailing commas, comments, root+nested."""
+        nested_entries = ""
+        if include_nested:
+            nested_entries = "".join(
+                f'\n    // nested resolution forced by OMO exact pins\n'
+                f'    "oh-my-opencode-slim/{package}": '
+                f'["{package}@{nested_version}", "", {{}}, "sha512-nested"],\n'
+                for package in OPENCODE_PACKAGES
+            )
+        omo_entry = ""
+        if include_omo:
+            omo_entry = (
+                f'    "oh-my-opencode-slim": '
+                f'["oh-my-opencode-slim@{omo_version}", "", {{}}, "sha512-omo"],\n'
+            )
+        path.write_text(
+            '{\n  "lockfileVersion": 1,\n  "configVersion": 1,\n'
+            '  "workspaces": {\n    "": {\n      "dependencies": {\n'
+            + "".join(
+                f'        "{package}": "{root_version}",\n'
+                for package in OPENCODE_PACKAGES
+            )
+            + f'        "oh-my-opencode-slim": "{omo_version}",\n'
+            '      },\n    },\n  },\n  "packages": {\n'
+            + "".join(
+                f'    "{package}": ["{package}@{root_version}", "", {{}}, "sha512-root"],\n'
+                for package in OPENCODE_PACKAGES
+            )
+            + omo_entry
+            + nested_entries
+            + '  },\n}\n',
+            encoding="utf-8",
+        )
+
+    def build_root_graph(
+        root: Path,
+        *,
+        locks: tuple[str, ...] = ("package-lock.json", "bun.lock"),
+        manifest_spec: str = EXPECTED_ROOT_OPENCODE_VERSION,
+        omo_spec: str = OMO_VERSION,
+    ) -> None:
+        """Root package.json + selected locks + installed root manifests."""
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "package.json").write_text(json.dumps({
+            "dependencies": {
+                **{package: manifest_spec for package in OPENCODE_PACKAGES},
+                "oh-my-opencode-slim": omo_spec,
+            },
+        }), encoding="utf-8")
+        if "package-lock.json" in locks:
+            (root / "package-lock.json").write_text(json.dumps({
+                "lockfileVersion": 3,
+                "packages": {
+                    **{
+                        f"node_modules/{package}": {
+                            "version": EXPECTED_ROOT_OPENCODE_VERSION,
+                        }
+                        for package in OPENCODE_PACKAGES
+                    },
+                    "node_modules/oh-my-opencode-slim": {
+                        "version": OMO_VERSION,
+                    },
+                    **{
+                        f"node_modules/oh-my-opencode-slim/node_modules/{package}": {
+                            "version": EXPECTED_NESTED_OPENCODE_VERSION,
+                        }
+                        for package in OPENCODE_PACKAGES
+                    },
+                },
+            }), encoding="utf-8")
+        if "bun.lock" in locks:
+            build_bun_lock(root / "bun.lock")
+        for package in OPENCODE_PACKAGES:
+            manifest = root / "node_modules" / package / "package.json"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(json.dumps(
+                {"version": EXPECTED_ROOT_OPENCODE_VERSION}
+            ), encoding="utf-8")
+        omo_manifest = root / "node_modules" / "oh-my-opencode-slim" / "package.json"
+        omo_manifest.parent.mkdir(parents=True, exist_ok=True)
+        omo_manifest.write_text(json.dumps({"version": OMO_VERSION}), encoding="utf-8")
+
+    def build_active_cache(
+        cache: Path,
+        *,
+        omo_version: str = OMO_VERSION,
+        manifest_version: str | None = None,
+        nested_version: str = EXPECTED_NESTED_OPENCODE_VERSION,
+        nested_pin: str = EXPECTED_NESTED_OPENCODE_VERSION,
+        entrypoint: bool = True,
+        old_versions: tuple[str, ...] = (),
+    ) -> None:
+        """Active OMO runtime cache (+ optional older rollback directories)."""
+        shutil.rmtree(cache, ignore_errors=True)
+        for old in old_versions:
+            (cache / f"oh-my-opencode-slim@{old}").mkdir(parents=True)
+        omo_root = (
+            cache / f"oh-my-opencode-slim@{omo_version}"
+            / "node_modules" / "oh-my-opencode-slim"
+        )
+        omo_root.mkdir(parents=True, exist_ok=True)
+        (omo_root / "package.json").write_text(json.dumps({
+            "version": manifest_version or omo_version,
+            "dependencies": {
+                package: nested_pin for package in OPENCODE_PACKAGES
+            },
+        }), encoding="utf-8")
+        if entrypoint:
+            (omo_root / "dist").mkdir()
+            (omo_root / "dist" / "index.js").write_text("// entry\n", encoding="utf-8")
+        for package in OPENCODE_PACKAGES:
+            nested = (
+                cache / f"oh-my-opencode-slim@{omo_version}"
+                / "node_modules" / package / "package.json"
+            )
+            nested.parent.mkdir(parents=True, exist_ok=True)
+            nested.write_text(json.dumps(
+                {"version": nested_version}
+            ), encoding="utf-8")
+
+    def runtime_errors_warnings(
+        root: Path, cache, *, required: bool = False
+    ) -> tuple[int, int]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return check_package_runtime(
+                root, cache, require_runtime_cache=required,
+            )
+
+    with tempfile.TemporaryDirectory(prefix="package-runtime-self-test-") as tmp:
+        tmp_root = Path(tmp)
+        # Source/repository layout: no manifests/locks → must pass untouched.
+        repo_root = tmp_root / "repo-config"
+        repo_root.mkdir()
+        repo_errors, repo_warnings = runtime_errors_warnings(repo_root, None)
+        assert repo_errors == 0 and repo_warnings == 0, (
+            "lock-free source layout was rejected"
+        )
+
+        install_root = tmp_root / "installed"
+        cache_root = tmp_root / "cache"
+
+        # Positive layouts: npm-only, bun-only, both locks.
+        for label, locks in (
+            ("npm-only", ("package-lock.json",)),
+            ("bun-only", ("bun.lock",)),
+            ("both-locks", ("package-lock.json", "bun.lock")),
+        ):
+            build_root_graph(install_root, locks=locks)
+            build_active_cache(cache_root)
+            errors, warnings = runtime_errors_warnings(install_root, cache_root)
+            assert errors == 0, f"valid {label} installed layout was rejected"
+
+        # Older version cache directories coexist (normal rollback state).
+        build_root_graph(install_root)
+        build_active_cache(cache_root, old_versions=(PREVIOUS_OMO_VERSION, "9.9.9"))
+        errors, warnings = runtime_errors_warnings(install_root, cache_root)
+        assert errors == 0 and warnings == 0, (
+            "older cache directories were not ignored"
+        )
+
+        # Cache absence/unknown: warning by default, CRITICAL when required.
+        build_root_graph(install_root)
+        shutil.rmtree(cache_root, ignore_errors=True)
+        cache_root.mkdir()
+        errors, warnings = runtime_errors_warnings(install_root, cache_root)
+        assert errors == 0 and warnings > 0, (
+            "missing active cache was not a non-blocking finding by default"
+        )
+        errors, _ = runtime_errors_warnings(install_root, cache_root, required=True)
+        assert errors > 0, "missing active cache was not CRITICAL when required"
+        errors, warnings = runtime_errors_warnings(install_root, None)
+        assert errors == 0 and warnings > 0, (
+            "unknown cache root was not a non-blocking finding by default"
+        )
+        errors, _ = runtime_errors_warnings(install_root, None, required=True)
+        assert errors > 0, "unknown cache root was not CRITICAL when required"
+
+        def mutate_json(path: Path, transform) -> None:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            transform(data)
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+        omo_cache_root = (
+            cache_root / f"oh-my-opencode-slim@{OMO_VERSION}" / "node_modules"
+        )
+        package_mutations = {
+            "root manifest plugin drift": lambda: mutate_json(
+                install_root / "package.json",
+                lambda data: data["dependencies"].update(
+                    {"@opencode-ai/plugin": "1.18.15"}
+                ),
+            ),
+            "root manifest caret range": lambda: mutate_json(
+                install_root / "package.json",
+                lambda data: data["dependencies"].update(
+                    {package: f"^{EXPECTED_ROOT_OPENCODE_VERSION}"
+                     for package in OPENCODE_PACKAGES}
+                ),
+            ),
+            "root manifest sdk missing": lambda: mutate_json(
+                install_root / "package.json",
+                lambda data: data["dependencies"].pop("@opencode-ai/sdk"),
+            ),
+            "root manifest omo drift": lambda: mutate_json(
+                install_root / "package.json",
+                lambda data: data["dependencies"].update(
+                    {"oh-my-opencode-slim": PREVIOUS_OMO_VERSION}
+                ),
+            ),
+            "root manifest omo missing": lambda: mutate_json(
+                install_root / "package.json",
+                lambda data: data["dependencies"].pop("oh-my-opencode-slim"),
+            ),
+            "no supported lock": lambda: (
+                (install_root / "package-lock.json").unlink(),
+                (install_root / "bun.lock").unlink(),
+            ),
+            "package-lock stale resolution": lambda: mutate_json(
+                install_root / "package-lock.json",
+                lambda data: data["packages"][
+                    "node_modules/@opencode-ai/plugin"
+                ].update(version="1.18.15"),
+            ),
+            "package-lock stale omo resolution": lambda: mutate_json(
+                install_root / "package-lock.json",
+                lambda data: data["packages"][
+                    "node_modules/oh-my-opencode-slim"
+                ].update(version=PREVIOUS_OMO_VERSION),
+            ),
+            "package-lock omo resolution missing": lambda: mutate_json(
+                install_root / "package-lock.json",
+                lambda data: data["packages"].pop(
+                    "node_modules/oh-my-opencode-slim"
+                ),
+            ),
+            "package-lock stale nested plugin resolution": lambda: mutate_json(
+                install_root / "package-lock.json",
+                lambda data: data["packages"][
+                    "node_modules/oh-my-opencode-slim/node_modules/@opencode-ai/plugin"
+                ].update(version="1.18.12"),
+            ),
+            "package-lock nested sdk resolution missing": lambda: mutate_json(
+                install_root / "package-lock.json",
+                lambda data: data["packages"].pop(
+                    "node_modules/oh-my-opencode-slim/node_modules/@opencode-ai/sdk"
+                ),
+            ),
+            "bun.lock stale root resolution": lambda: build_bun_lock(
+                install_root / "bun.lock", root_version="1.18.15",
+            ),
+            "bun.lock stale bare omo resolution": lambda: build_bun_lock(
+                install_root / "bun.lock", omo_version=PREVIOUS_OMO_VERSION,
+            ),
+            "bun.lock bare omo resolution missing": lambda: build_bun_lock(
+                install_root / "bun.lock", include_omo=False,
+            ),
+            "bun.lock stale nested resolution": lambda: build_bun_lock(
+                install_root / "bun.lock", nested_version="1.18.12",
+            ),
+            "bun.lock nested resolution missing": lambda: build_bun_lock(
+                install_root / "bun.lock", include_nested=False,
+            ),
+            "installed root plugin manifest drift": lambda: mutate_json(
+                install_root / "node_modules/@opencode-ai/plugin/package.json",
+                lambda data: data.update(version="1.18.15"),
+            ),
+            "installed root sdk manifest missing": lambda: (
+                install_root / "node_modules/@opencode-ai/sdk/package.json"
+            ).unlink(),
+            "installed root omo manifest drift": lambda: mutate_json(
+                install_root / "node_modules/oh-my-opencode-slim/package.json",
+                lambda data: data.update(version=PREVIOUS_OMO_VERSION),
+            ),
+            "installed root omo manifest missing": lambda: (
+                install_root / "node_modules/oh-my-opencode-slim/package.json"
+            ).unlink(),
+            "omo runtime manifest drift": lambda: build_active_cache(
+                cache_root, manifest_version=PREVIOUS_OMO_VERSION,
+            ),
+            "omo nested dependency pin drift": lambda: build_active_cache(
+                cache_root, nested_pin="^1.3.17",
+            ),
+            "nested plugin manifest drift": lambda: build_active_cache(
+                cache_root, nested_version="1.18.12",
+            ),
+            "nested sdk manifest missing": lambda: (
+                omo_cache_root / "@opencode-ai/sdk/package.json"
+            ).unlink(),
+            "omo entrypoint missing": lambda: build_active_cache(
+                cache_root, entrypoint=False,
+            ),
+        }
+        for mutation_name, apply_mutation in package_mutations.items():
+            build_root_graph(install_root)
+            build_active_cache(cache_root)
+            apply_mutation()
+            mutation_errors, _ = runtime_errors_warnings(
+                install_root, cache_root, required=True,
+            )
+            assert mutation_errors > 0, (
+                f"package/runtime mutation was accepted: {mutation_name}"
+            )
+
+        # Corrupt active cache stays CRITICAL even when not required.
+        build_root_graph(install_root)
+        build_active_cache(cache_root, manifest_version=PREVIOUS_OMO_VERSION)
+        mutation_errors, _ = runtime_errors_warnings(install_root, cache_root)
+        assert mutation_errors > 0, (
+            "corrupt active cache was downgraded without --require-runtime-cache"
+        )
+
+    # Cache discovery output parsing (hermetic; no subprocess in fixtures).
+    realistic_paths = (
+        "home       /home/user\n"
+        "data       /home/user/.local/share/opencode\n"
+        "bin        /home/user/.cache/opencode/bin\n"
+        "cache      /home/user/.cache/opencode\n"
+        "config     /home/user/.config/opencode\n"
+        "state      /home/user/.local/state/opencode\n"
+        "tmp        /tmp/opencode\n"
+    )
+    discovered = parse_debug_paths_cache(realistic_paths)
+    assert discovered == Path("/home/user/.cache/opencode/packages"), (
+        f"valid debug paths output was misparsed: {discovered}"
+    )
+    assert parse_debug_paths_cache("") is None, "empty output yielded a cache root"
+    assert parse_debug_paths_cache("no cache here\n") is None, (
+        "missing cache line yielded a cache root"
+    )
+    assert parse_debug_paths_cache(
+        "cache /one\ncache /two\n"
+    ) is None, "ambiguous cache lines yielded a cache root"
+
+    # Malformed presets shapes: clean CRITICAL, never a traceback.
+    malformed_preset_values = {
+        "list": ["balanced"],
+        "string": "balanced",
+        "null": None,
+    }
+    for shape_name, shape_value in malformed_preset_values.items():
+        malformed_slim = copy.deepcopy(public_slim)
+        malformed_slim["presets"] = shape_value
+        shape_errors = 0
+        for check_fn in (
+            check_omo_contract,
+            check_referential_integrity,
+        ):
+            with contextlib.redirect_stdout(io.StringIO()):
+                fn_errors, _ = check_fn(public_core, malformed_slim)
+            shape_errors += fn_errors
+        for check_fn in (
+            check_kimi_profile,
+            check_qwen_profile,
+            check_glm_alibaba_profile,
+            check_openai_fast_parity,
+        ):
+            with contextlib.redirect_stdout(io.StringIO()):
+                fn_errors, _ = check_fn(public_core, malformed_slim)
+            shape_errors += fn_errors
+        assert shape_errors > 0, (
+            f"malformed presets ({shape_name}) produced no CRITICAL"
+        )
+
+    # EXA_API_KEY gating: absent and blank pass; a present value is CRITICAL
+    # and the secret must never be echoed into doctor output.
+    exa_sentinel = "EXA_SELF_TEST_SENTINEL-do-not-print"
+    absent_errors, _ = check_exa_api_key({})
+    assert absent_errors == 0, "absent EXA_API_KEY was rejected"
+    blank_errors, _ = check_exa_api_key({"EXA_API_KEY": ""})
+    assert blank_errors == 0, "blank EXA_API_KEY was rejected"
+    exa_output = io.StringIO()
+    with contextlib.redirect_stdout(exa_output):
+        present_errors, _ = check_exa_api_key({"EXA_API_KEY": exa_sentinel})
+    assert present_errors == 1, "present EXA_API_KEY was not CRITICAL"
+    assert exa_sentinel not in exa_output.getvalue(), (
+        "EXA_API_KEY value leaked into doctor output"
+    )
+
     print(
         "Self-test passed: absent/partial gating, 19 Fast parity mutations, "
         "16 directional mutations, exact dedupe map, agent/council alias mapping, "
         "stable-first ordering, byte-identical generator output modes, null-variant "
-        f"semantics, {len(omo_mutations)} omo 2.2.8 contract mutations, exact "
+        f"semantics, generator/doctor {OMO_VERSION} constant agreement, "
+        f"{len(omo_mutations)} omo {OMO_VERSION} contract mutations, exact "
+        f"{EXPECTED_CUSTOM_PROVIDER_COUNT}-provider/"
+        f"{EXPECTED_NPM_PROVIDER_MODEL_COUNT}-npm-model cardinality, "
         "default Kimi/Qwen/GLM-Alibaba councils, exact ten-preset public config, "
         f"{len(kimi_mutations)} Kimi negative mutations, "
-        f"{len(qwen_mutations)} Qwen negative mutations, and "
-        f"{len(glm_alibaba_mutations)} GLM-Alibaba negative mutations."
+        f"{len(qwen_mutations)} Qwen negative mutations, "
+        f"{len(glm_alibaba_mutations)} GLM-Alibaba negative mutations, "
+        "npm-only/bun-only/both-lock layouts, old-cache coexistence, "
+        "warning-vs-required cache matrix, debug-paths cache parsing, "
+        f"{len(malformed_preset_values)} malformed presets shapes, "
+        "EXA_API_KEY absent/blank/present gating with non-disclosure, and "
+        f"{len(package_mutations)} package/runtime negative mutations "
+        f"(root {EXPECTED_ROOT_OPENCODE_VERSION}, nested "
+        f"{EXPECTED_NESTED_OPENCODE_VERSION}, cache {OMO_VERSION})."
     )
     return 0
+
+
+def _manifest_version(path: Path) -> str | None:
+    """Read a package.json version string, or None when unreadable."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) else None
+
+
+def _strip_jsonc(text: str) -> str:
+    """Strip // and /* */ comments plus trailing commas from JSONC text.
+
+    Mirrors model-profile.strip_jsonc (double-quoted strings only — bun.lock
+    uses no single-quoted or template strings) and additionally removes
+    trailing commas, which the bun.lock text format emits liberally.
+    """
+    comments = re.compile(
+        r'"(?:\\.|[^"\\])*"|//.*?$|/\*[\s\S]*?\*/', re.MULTILINE,
+    )
+    text = comments.sub(
+        lambda m: " " if m.group(0).startswith("/") else m.group(0), text,
+    )
+    trailing = re.compile(r'"(?:\\.|[^"\\])*"|,(?=\s*[}\]])', re.MULTILINE)
+    return trailing.sub(
+        lambda m: m.group(0) if m.group(0).startswith('"') else "", text,
+    )
+
+
+def _parse_jsonc(path: Path) -> dict | None:
+    """Parse a JSONC file (bun.lock); None when unreadable or not an object."""
+    try:
+        data = json.loads(_strip_jsonc(path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _bun_lock_packages(lock_path: Path) -> dict | None:
+    """Return the structural bun.lock packages map, or None."""
+    data = _parse_jsonc(lock_path)
+    packages = data.get("packages") if isinstance(data, dict) else None
+    return packages if isinstance(packages, dict) else None
+
+
+def _bun_lock_entry_version(entry) -> str | None:
+    """Version of one bun.lock packages-map entry.
+
+    Entries are arrays whose first element is the ``name@version`` resolution
+    string; the @ inside scoped names is preserved via rpartition.
+    """
+    if isinstance(entry, list) and entry and isinstance(entry[0], str):
+        _name, _at, version = entry[0].rpartition("@")
+        return version or None
+    return None
+
+
+def parse_debug_paths_cache(stdout: str) -> Path | None:
+    """Parse the unique ``cache`` line from `opencode debug paths` output.
+
+    Returns <cache>/packages, or None when the line is absent or ambiguous.
+    """
+    matches = []
+    for line in stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0] == "cache" and parts[1].strip():
+            matches.append(parts[1].strip())
+    if len(matches) != 1:
+        return None
+    return Path(matches[0]) / "packages"
+
+
+def discover_cache_root() -> Path | None:
+    """Resolve the managed package cache via the active opencode executable.
+
+    Runs `opencode debug paths` and parses the unique cache line. Returns
+    None on any discovery failure (missing binary, non-zero exit, ambiguous
+    output) — callers decide whether unknown is warning or CRITICAL.
+    """
+    try:
+        result = subprocess.run(
+            ["opencode", "debug", "paths"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return parse_debug_paths_cache(result.stdout)
+
+
+def check_package_runtime(
+    install_root: Path,
+    cache_root: Path | None,
+    *,
+    require_runtime_cache: bool = False,
+) -> tuple[int, int]:
+    """Layout-aware package/lock/cache verification.
+
+    Source (repository) layouts intentionally ship no package manifests or
+    locks and pass without them. Installed/live layouts — detected by any of
+    package.json, package-lock.json, bun.lock, or node_modules next to the
+    core config — must prove the root graph: exact manifest pins plus
+    installed root plugin/SDK manifests at EXPECTED_ROOT_OPENCODE_VERSION,
+    and at least one supported lock (package-lock.json or bun.lock), with
+    every lock that exists validated. Root plugin/SDK and the intentionally
+    different nested OMO graph are never equated.
+
+    Runtime cache: unrelated older version directories are normal rollback
+    state and are ignored. An absent/unknown active OMO_VERSION cache is a
+    non-blocking finding unless require_runtime_cache is set; a present but
+    corrupt active cache is always CRITICAL. File reads only, except the
+    caller-supplied cache discovery.
+    """
+    errors = warnings = 0
+
+    def require(label: str, predicate: bool, detail: str) -> None:
+        nonlocal errors, warnings
+        errors, warnings = check(
+            "CRITICAL", label, predicate, detail, errors, warnings
+        )
+
+    def expect_cache(label: str, predicate: bool, detail: str) -> None:
+        """CRITICAL when the runtime cache is required, HIGH otherwise."""
+        nonlocal errors, warnings
+        severity = "CRITICAL" if require_runtime_cache else "HIGH"
+        errors, warnings = check(
+            severity, label, predicate, detail, errors, warnings
+        )
+
+    markers = ("package.json", "package-lock.json", "bun.lock", "node_modules")
+    installed = any((install_root / marker).exists() for marker in markers)
+    if not installed:
+        return errors, warnings
+
+    manifest_path = install_root / "package.json"
+    require(
+        "installed root package.json present",
+        manifest_path.is_file(),
+        f"installed layout detected but {manifest_path} is missing",
+    )
+    root_manifest: dict = {}
+    if manifest_path.is_file():
+        try:
+            root_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            root_manifest = {}
+        require(
+            "installed root package.json parses",
+            bool(root_manifest),
+            f"cannot parse {manifest_path}",
+        )
+    root_deps = {
+        **(root_manifest.get("dependencies") or {}),
+        **(root_manifest.get("devDependencies") or {}),
+    }
+    for package in OPENCODE_PACKAGES:
+        require(
+            f"root manifest pins {package}@{EXPECTED_ROOT_OPENCODE_VERSION} exactly",
+            root_deps.get(package) == EXPECTED_ROOT_OPENCODE_VERSION,
+            f"expected exact {EXPECTED_ROOT_OPENCODE_VERSION} (caret/range "
+            f"specs are rejected); got {root_deps.get(package)!r}",
+        )
+    require(
+        f"root manifest pins oh-my-opencode-slim@{OMO_VERSION} exactly",
+        root_deps.get("oh-my-opencode-slim") == OMO_VERSION,
+        f"expected exact {OMO_VERSION} (caret/range specs are rejected); "
+        f"got {root_deps.get('oh-my-opencode-slim')!r}",
+    )
+
+    package_lock_path = install_root / "package-lock.json"
+    bun_lock_path = install_root / "bun.lock"
+    has_package_lock = package_lock_path.is_file()
+    has_bun_lock = bun_lock_path.is_file()
+    require(
+        "at least one supported lock (package-lock.json or bun.lock)",
+        has_package_lock or has_bun_lock,
+        "a fresh one-PM install produces exactly one lock; neither exists",
+    )
+    if has_package_lock:
+        try:
+            package_lock = json.loads(package_lock_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            package_lock = {}
+        lock_packages = (
+            package_lock.get("packages", {})
+            if isinstance(package_lock, dict) else {}
+        )
+        for package in OPENCODE_PACKAGES:
+            entry = (
+                lock_packages.get(f"node_modules/{package}", {})
+                if isinstance(lock_packages, dict) else {}
+            )
+            require(
+                f"package-lock resolves {package}@{EXPECTED_ROOT_OPENCODE_VERSION}",
+                isinstance(entry, dict)
+                and entry.get("version") == EXPECTED_ROOT_OPENCODE_VERSION,
+                f"expected {EXPECTED_ROOT_OPENCODE_VERSION}; "
+                f"got {entry.get('version') if isinstance(entry, dict) else None!r}",
+            )
+        omo_entry = (
+            lock_packages.get("node_modules/oh-my-opencode-slim", {})
+            if isinstance(lock_packages, dict) else {}
+        )
+        require(
+            f"package-lock resolves oh-my-opencode-slim@{OMO_VERSION}",
+            isinstance(omo_entry, dict) and omo_entry.get("version") == OMO_VERSION,
+            f"expected {OMO_VERSION}; "
+            f"got {omo_entry.get('version') if isinstance(omo_entry, dict) else None!r}",
+        )
+        # The OMO-managed nested plugin/SDK graph is an independent contract
+        # (1.18.13) — never assert it equals the root 1.18.16 graph.
+        for package in OPENCODE_PACKAGES:
+            nested_entry = (
+                lock_packages.get(
+                    f"node_modules/oh-my-opencode-slim/node_modules/{package}", {}
+                )
+                if isinstance(lock_packages, dict) else {}
+            )
+            require(
+                f"package-lock resolves nested {package}"
+                f"@{EXPECTED_NESTED_OPENCODE_VERSION}",
+                isinstance(nested_entry, dict)
+                and nested_entry.get("version") == EXPECTED_NESTED_OPENCODE_VERSION,
+                f"expected nested {EXPECTED_NESTED_OPENCODE_VERSION} under "
+                f"oh-my-opencode-slim; got "
+                f"{nested_entry.get('version') if isinstance(nested_entry, dict) else None!r}",
+            )
+
+    if has_bun_lock:
+        bun_packages = _bun_lock_packages(bun_lock_path)
+        require(
+            "bun.lock parses as JSONC with a packages map",
+            bun_packages is not None,
+            f"cannot structurally parse {bun_lock_path}",
+        )
+        if bun_packages is not None:
+            omo_bare = bun_packages.get("oh-my-opencode-slim")
+            require(
+                f"bun.lock bare root entry oh-my-opencode-slim@{OMO_VERSION}",
+                _bun_lock_entry_version(omo_bare) == OMO_VERSION,
+                f"expected root resolution oh-my-opencode-slim@{OMO_VERSION}; "
+                f"got {_bun_lock_entry_version(omo_bare)!r}",
+            )
+            for package in OPENCODE_PACKAGES:
+                bare = bun_packages.get(package)
+                require(
+                    f"bun.lock bare root entry {package}@{EXPECTED_ROOT_OPENCODE_VERSION}",
+                    _bun_lock_entry_version(bare) == EXPECTED_ROOT_OPENCODE_VERSION,
+                    f"expected root resolution {package}@{EXPECTED_ROOT_OPENCODE_VERSION}; "
+                    f"got {_bun_lock_entry_version(bare)!r}",
+                )
+                nested = bun_packages.get(f"oh-my-opencode-slim/{package}")
+                require(
+                    f"bun.lock nested entry oh-my-opencode-slim/{package}"
+                    f"@{EXPECTED_NESTED_OPENCODE_VERSION}",
+                    _bun_lock_entry_version(nested) == EXPECTED_NESTED_OPENCODE_VERSION,
+                    "OMO 2.2.11 pins its plugin/SDK exactly, so the lock must "
+                    f"record a nested resolution at {EXPECTED_NESTED_OPENCODE_VERSION}; "
+                    f"got {_bun_lock_entry_version(nested)!r}",
+                )
+
+    for package in OPENCODE_PACKAGES:
+        installed_manifest = (
+            install_root / "node_modules" / package / "package.json"
+        )
+        require(
+            f"installed root {package} manifest is {EXPECTED_ROOT_OPENCODE_VERSION}",
+            _manifest_version(installed_manifest) == EXPECTED_ROOT_OPENCODE_VERSION,
+            f"expected {EXPECTED_ROOT_OPENCODE_VERSION}; got "
+            f"{_manifest_version(installed_manifest)!r} at {installed_manifest}",
+        )
+    installed_omo_manifest = (
+        install_root / "node_modules" / "oh-my-opencode-slim" / "package.json"
+    )
+    require(
+        f"installed root oh-my-opencode-slim manifest is {OMO_VERSION}",
+        _manifest_version(installed_omo_manifest) == OMO_VERSION,
+        f"expected {OMO_VERSION}; got "
+        f"{_manifest_version(installed_omo_manifest)!r} at {installed_omo_manifest}",
+    )
+
+    # ── OpenCode-managed runtime cache ──
+    expected_cache = f"oh-my-opencode-slim@{OMO_VERSION}"
+    if cache_root is None:
+        expect_cache(
+            "omo-slim runtime cache root discovered",
+            False,
+            "cache discovery via `opencode debug paths` failed; pass "
+            "--cache-root explicitly or accept unknown runtime state",
+        )
+        return errors, warnings
+    active_dir = cache_root / expected_cache
+    if not active_dir.is_dir():
+        present = sorted(
+            entry.name
+            for entry in cache_root.glob("oh-my-opencode-slim@*")
+            if entry.is_dir()
+        ) if cache_root.is_dir() else []
+        expect_cache(
+            "active omo-slim runtime cache resolved",
+            False,
+            f"{active_dir} is absent (found {present}); older version "
+            "directories are normal rollback state — force host resolution "
+            "or accept unknown runtime state",
+        )
+        return errors, warnings
+
+    # Active cache exists — corrupt state is always CRITICAL.
+    omo_root = active_dir / "node_modules" / "oh-my-opencode-slim"
+    omo_manifest_path = omo_root / "package.json"
+    require(
+        "resolved omo-slim runtime manifest is exact",
+        _manifest_version(omo_manifest_path) == OMO_VERSION,
+        f"expected {OMO_VERSION}; got "
+        f"{_manifest_version(omo_manifest_path)!r} at {omo_manifest_path}",
+    )
+    require(
+        "omo-slim runtime entrypoint present",
+        (omo_root / "dist" / "index.js").is_file(),
+        f"expected dist/index.js under {omo_root}",
+    )
+    omo_manifest: dict = {}
+    if omo_manifest_path.is_file():
+        try:
+            omo_manifest = json.loads(
+                omo_manifest_path.read_text(encoding="utf-8")
+            )
+        except json.JSONDecodeError:
+            omo_manifest = {}
+    omo_deps = (
+        omo_manifest.get("dependencies", {})
+        if isinstance(omo_manifest, dict) else {}
+    )
+    for package in OPENCODE_PACKAGES:
+        require(
+            f"omo-slim package pins nested {package}@{EXPECTED_NESTED_OPENCODE_VERSION}",
+            isinstance(omo_deps, dict)
+            and omo_deps.get(package) == EXPECTED_NESTED_OPENCODE_VERSION,
+            f"expected exact {EXPECTED_NESTED_OPENCODE_VERSION}; "
+            f"got {omo_deps.get(package) if isinstance(omo_deps, dict) else None!r}",
+        )
+        nested_manifest = (
+            active_dir / "node_modules" / package / "package.json"
+        )
+        require(
+            f"nested {package} manifest is {EXPECTED_NESTED_OPENCODE_VERSION}",
+            _manifest_version(nested_manifest) == EXPECTED_NESTED_OPENCODE_VERSION,
+            f"expected {EXPECTED_NESTED_OPENCODE_VERSION}; got "
+            f"{_manifest_version(nested_manifest)!r} at {nested_manifest}",
+        )
+    return errors, warnings
 
 
 def check_api_keys(core: dict, auth_path: str) -> tuple[int, int]:
@@ -1922,6 +2905,29 @@ def check_output_cap() -> tuple[int, int]:
     return errors, warnings
 
 
+def check_exa_api_key(env: dict | None = None) -> tuple[int, int]:
+    """C6: keyless hosted Exa — EXA_API_KEY must be absent or blank.
+
+    OpenCode 1.18.16's built-in hosted Exa websearch needs no API key, but
+    honors a non-empty EXA_API_KEY by appending it to the hosted Exa MCP URL
+    as ?exaApiKey=<key>; keyless hosted mode therefore requires the variable
+    to be unset. Pure check over the environment: the value is never printed.
+    Runs unconditionally, including config-only (--skip-auth-check
+    --skip-package-check) runs.
+    """
+    errors = warnings = 0
+    value = (os.environ if env is None else env).get("EXA_API_KEY", "")
+    return check(
+        "CRITICAL",
+        "EXA_API_KEY is set (breaks keyless hosted Exa)",
+        value == "",
+        "OpenCode appends a non-empty value to the Exa MCP URL as "
+        "?exaApiKey=<key>; run 'unset EXA_API_KEY' (the oc launcher unsets "
+        "it automatically)",
+        errors, warnings,
+    )
+
+
 # ── main ────────────────────────────────────────────────────────────────
 
 def main() -> int:
@@ -1948,6 +2954,26 @@ def main() -> int:
         "--auth-config",
         default=os.path.expanduser("~/.local/share/opencode/auth.json"),
         help="Path to auth.json (API keys)",
+    )
+    parser.add_argument(
+        "--skip-auth-check",
+        action="store_true",
+        help="Skip the auth.json API-key check (narrow config-only preflight use)",
+    )
+    parser.add_argument(
+        "--skip-package-check",
+        action="store_true",
+        help="Skip installed-layout package/lock/cache checks (config-only preflight)",
+    )
+    parser.add_argument(
+        "--require-runtime-cache",
+        action="store_true",
+        help="Make an absent/unknown active omo-slim runtime cache CRITICAL",
+    )
+    parser.add_argument(
+        "--cache-root",
+        help="OpenCode managed package cache directory (…/packages); "
+        "when omitted, discovered from `opencode debug paths`",
     )
     parser.add_argument(
         "--quiet", action="store_true",
@@ -2007,7 +3033,7 @@ def main() -> int:
         print(f"  {DIM}tui:   {tui_path}{RESET}")
     print()
 
-    # ── omo-slim 2.2.8 contract ──
+    # ── omo-slim 2.2.11 contract ──
     e, w = check_omo_contract(core, slim, tui)
     total_errors += e
     total_warnings += w
@@ -2066,9 +3092,10 @@ def main() -> int:
     total_warnings += w
 
     # ── C4: API keys ──
-    e, w = check_api_keys(core, args.auth_config)
-    total_errors += e
-    total_warnings += w
+    if not args.skip_auth_check:
+        e, w = check_api_keys(core, args.auth_config)
+        total_errors += e
+        total_warnings += w
 
     # ── C5: zombie config ──
     e, w = check_zombie_config(slim)
@@ -2079,6 +3106,26 @@ def main() -> int:
     e, w = check_output_cap()
     total_errors += e
     total_warnings += w
+
+    # ── C6: keyless hosted Exa (unconditional, incl. config-only runs) ──
+    e, w = check_exa_api_key()
+    total_errors += e
+    total_warnings += w
+
+    # ── Installed-layout package/lock/cache graph ──
+    if not args.skip_package_check:
+        install_root = Path(args.core_config).expanduser().parent
+        if args.cache_root:
+            cache_root: Path | None = Path(args.cache_root).expanduser()
+        else:
+            cache_root = discover_cache_root()
+        e, w = check_package_runtime(
+            install_root,
+            cache_root,
+            require_runtime_cache=args.require_runtime_cache,
+        )
+        total_errors += e
+        total_warnings += w
 
     # ── summary ──
     total_models = sum(

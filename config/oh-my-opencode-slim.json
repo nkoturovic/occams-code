@@ -1,5 +1,5 @@
 {
-  "$schema": "https://unpkg.com/oh-my-opencode-slim@2.2.8/oh-my-opencode-slim.schema.json",
+  "$schema": "https://unpkg.com/oh-my-opencode-slim@2.2.11/oh-my-opencode-slim.schema.json",
   "preset": "balanced",
   "disabled_agents": [],
   "multiplexer": {
@@ -30,9 +30,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "oracle": {
@@ -47,9 +49,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "explorer": {
@@ -66,6 +70,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "librarian": {
@@ -82,10 +89,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "fixer": {
@@ -105,6 +114,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "designer": {
@@ -120,10 +132,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
-        ]
+        ],
+        "permission": {
+          "websearch": "allow"
+        }
       },
       "observer": {
         "model": [
@@ -140,7 +154,10 @@
         ],
         "mcps": [
           "zai_vision"
-        ]
+        ],
+        "permission": {
+          "websearch": "deny"
+        }
       },
       "council": {
         "model": "deepseek/deepseek-v4-pro",
@@ -161,9 +178,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "oracle": {
@@ -175,9 +194,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "designer": {
@@ -192,10 +213,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "explorer": {
@@ -210,6 +233,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "librarian": {
@@ -221,10 +247,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "fixer": {
@@ -237,6 +265,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.7
       },
       "observer": {
@@ -254,6 +285,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "council": {
@@ -278,9 +312,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.6
       },
       "oracle": {
@@ -294,9 +330,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "designer": {
@@ -312,10 +350,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "explorer": {
@@ -332,6 +372,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.6
       },
       "librarian": {
@@ -346,10 +389,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.6
       },
       "fixer": {
@@ -365,6 +410,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.6
       },
       "observer": {
@@ -383,6 +431,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "council": {
@@ -406,9 +457,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "oracle": {
@@ -422,9 +475,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "explorer": {
@@ -440,6 +495,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "librarian": {
@@ -453,10 +511,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "fixer": {
@@ -472,6 +532,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "designer": {
@@ -487,10 +550,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "observer": {
@@ -509,6 +574,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "council": {
@@ -530,9 +598,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.7
       },
       "oracle": {
@@ -544,9 +614,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "designer": {
@@ -561,10 +633,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "explorer": {
@@ -579,6 +653,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "librarian": {
@@ -590,10 +667,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "fixer": {
@@ -606,6 +685,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.7
       },
       "observer": {
@@ -623,6 +705,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "council": {
@@ -647,9 +732,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "oracle": {
@@ -665,9 +752,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "librarian": {
@@ -681,10 +770,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "explorer": {
@@ -701,6 +792,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "fixer": {
@@ -717,6 +811,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "designer": {
@@ -733,10 +830,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "observer": {
@@ -756,6 +855,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "council": {
@@ -784,9 +886,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "oracle": {
@@ -802,9 +906,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "librarian": {
@@ -818,10 +924,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "explorer": {
@@ -838,6 +946,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "fixer": {
@@ -854,6 +965,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.8
       },
       "designer": {
@@ -870,10 +984,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 1.0
       },
       "observer": {
@@ -893,6 +1009,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 1.0
       },
       "council": {
@@ -921,9 +1040,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
-        ]
+          "web-search-prime"
+        ],
+        "permission": {
+          "websearch": "allow"
+        }
       },
       "oracle": {
         "model": [
@@ -937,9 +1058,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.2
       },
       "librarian": {
@@ -954,10 +1077,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.2
       },
       "explorer": {
@@ -974,6 +1099,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.1
       },
       "fixer": {
@@ -989,6 +1117,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.2
       },
       "designer": {
@@ -1005,10 +1136,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.4
       },
       "observer": {
@@ -1028,6 +1161,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.2
       },
       "council": {
@@ -1053,9 +1189,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
-        ]
+          "web-search-prime"
+        ],
+        "permission": {
+          "websearch": "allow"
+        }
       },
       "oracle": {
         "model": [
@@ -1069,9 +1207,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.2
       },
       "librarian": {
@@ -1086,10 +1226,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.2
       },
       "explorer": {
@@ -1106,6 +1248,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.1
       },
       "fixer": {
@@ -1121,6 +1266,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.2
       },
       "designer": {
@@ -1137,10 +1285,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.4
       },
       "observer": {
@@ -1160,6 +1310,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.2
       },
       "council": {
@@ -1187,9 +1340,11 @@
           "*"
         ],
         "mcps": [
-          "web-search-prime",
-          "websearch"
+          "web-search-prime"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "oracle": {
@@ -1204,9 +1359,11 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.2
       },
       "explorer": {
@@ -1223,6 +1380,9 @@
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.1
       },
       "librarian": {
@@ -1240,10 +1400,12 @@
         "skills": [],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "gh_grep"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.8
       },
       "fixer": {
@@ -1259,6 +1421,9 @@
         "mcps": [
           "context7"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.2
       },
       "designer": {
@@ -1275,10 +1440,12 @@
         ],
         "mcps": [
           "web-search-prime",
-          "websearch",
           "context7",
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "allow"
+        },
         "temperature": 0.6
       },
       "observer": {
@@ -1298,6 +1465,9 @@
         "mcps": [
           "zai_vision"
         ],
+        "permission": {
+          "websearch": "deny"
+        },
         "temperature": 0.2
       },
       "council": {
@@ -1311,9 +1481,7 @@
   },
   "fallback": {
     "enabled": true,
-    "timeoutMs": 60000,
-    "retryDelayMs": 500,
-    "retry_on_empty": true
+    "maxRetries": 3
   },
   "council": {
     "default_preset": "balanced",

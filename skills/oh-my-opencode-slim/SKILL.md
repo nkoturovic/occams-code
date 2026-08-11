@@ -3,7 +3,7 @@ name: oh-my-opencode-slim
 description: Configure and improve oh-my-opencode-slim for the current user. Use when users want to tune agents, models, prompts, custom agents, skills, MCPs, presets, or plugin behavior. Also use when recurring workflow friction suggests a safe config or prompt improvement.
 ---
 
-# oh-my-opencode-slim v2.2.8 Configuration Skill
+# oh-my-opencode-slim v2.2.11 Configuration Skill
 
 Help users configure, customize, and safely improve their
 oh-my-opencode-slim setup. Prefer the smallest durable change: tune models,
@@ -74,6 +74,11 @@ When a preset is active, prompt files resolve in this order:
 At each location, `{agent}.md` is a full replacement and
 `{agent}_append.md` appends to the selected base prompt.
 
+In 2.2.11, an inline config `prompt` (available on custom agents) takes
+precedence over any replacement prompt file, which in turn overrides the
+bundled prompt. An `_append.md` file always applies last, after the selected
+base prompt is resolved.
+
 ## v2.1.0+ Merge Rules
 
 - Project config is loaded automatically at startup; no generator is needed.
@@ -118,7 +123,7 @@ Cross-preset built-in override:
 }
 ```
 
-## v2.2.8 Runtime and Features
+## v2.2.11 Runtime and Features
 
 - **`/preset` writes configuration; it is not a hot swap**: use the TUI
   autocomplete selection, apply the preset, then reload OpenCode or start a new
@@ -138,20 +143,22 @@ Cross-preset built-in override:
 - **Background strategy stays schema-defaulted**: omit
   `backgroundJobs.strategy` so the default `latest` preserves current
   behavior. Do not opt into `checkpoint-compatible` without cache telemetry.
-- **Background retention and idle continuation stay off**: also omit
-  `backgroundJobs.maxRetainedSnapshots` and `backgroundJobs.continueOnIdle`.
-  Omission means no retained checkpoint snapshots and the 2.2.8 default
-  `continueOnIdle: false`; do not restore the 2.2.6 default-on idle nudges.
-- **`fallback.maxRetries`** (default `3`): number of consecutive rate-limit
-  responses before the chain aborts or swaps to the next model.
-- **`fallback.runtimeOverride` is deprecated**: it remains schema-accepted but
-  is a no-op. In 2.2.x, interactive `/model` selection opts out of fallback only
-  when the selection is persisted into resolved agent config and differs from
-  that agent's configured chain primary. The opt-out lasts for the rest of the
-  session; switching back to the primary does not re-enable fallback. A
-  request-scoped `opencode run --model ...` does not mutate agent config, so it
-  does not trigger the opt-out and can still enter the configured chain after
-  the requested model fails.
+- **Background retention and idle continuation stay schema-defaulted**: also
+  omit `backgroundJobs.maxRetainedSnapshots` and `backgroundJobs.continueOnIdle`.
+  Omission keeps the upstream defaults — `maxRetainedSnapshots: 20` and
+  `continueOnIdle: false` — which are identical in 2.2.8 and 2.2.11; omission
+  never disabled retention. Do not restore the 2.2.6 default-on idle nudges.
+- **New optional `backgroundJobs` fields stay omitted**: 2.2.11 adds
+  `maxContextLines` (default `50000`), `wallClockTimeoutMs` (default `0`), and
+  `abortGraceMs` (default `10000`). Assert the upstream defaults; add explicit
+  values only if runtime evidence requires them.
+- **`fallback` schema is exactly two keys** in 2.2.11: `enabled` and
+  `maxRetries` (default `3`) — the number of consecutive rate-limit responses
+  before the chain aborts or swaps to the next model. The legacy keys
+  `timeoutMs`, `retryDelayMs`, `retry_on_empty`, and `runtimeOverride` were
+  removed; 2.2.11 silently strips them before strict parsing, but they must
+  not be configured — doctors reject their generated presence. There is no
+  `fallback.chains` key; fallback chains are derived from agent model arrays.
 - **`stripOrchestratorModel`** is optional, but is not recommended for this
   setup; leave it unset unless there is a separately validated need.
 - **`image_routing`** supports `auto` and `direct`. Omission or `auto` preserves
@@ -169,14 +176,36 @@ Cross-preset built-in override:
   roll-forward.
 - **v2.2.7 managed skill hashes are still unchanged**: do not overwrite
   plugin-managed bundled skill content for this roll-forward.
-- **v2.2.8 schema bytes are unchanged from v2.2.7**: keep the active schema URL
-  pinned to 2.2.8 without changing the validated config shape.
+- **Schema pin history**: v2.2.8 schema bytes were unchanged from v2.2.7. The
+  active schema URL is now pinned to 2.2.11, whose strict schema removes the
+  top-level `interview` and plugin `websearch` blocks and adds `webfetch`;
+  this setup keeps `webfetch` omitted/defaulted.
+- **`/interview` and the delegate-retry hook are removed** in 2.2.11. A
+  task-fit rejection is rerouted to a fitting agent or surfaced to the user;
+  it is never blindly retried.
+- **Plugin `websearch` MCP is removed** in 2.2.11. Web search is OpenCode
+  1.18.16's built-in `websearch` tool backed by hosted Exa — keyless: no
+  `EXA_API_KEY` required, and none is sent while it stays unset. A non-empty
+  exported `EXA_API_KEY` is honored as an `exaApiKey` query parameter on the
+  hosted MCP URL, so `bin/oc` unsets it after the shared env load, the
+  installer refuses it pre-mutation, and the doctor flags it CRITICAL.
+  Registered via `OPENCODE_ENABLE_EXA=1` and pinned
+  deterministic via `OPENCODE_WEBSEARCH_PROVIDER=exa`. Per-agent permissions
+  keep it least-privilege: allowed for orchestrator, oracle, designer, and
+  librarian; denied for explorer, fixer, and observer; council/councillors
+  remain denied by OMO's later wildcard rule.
+- **Dependency graph is intentionally split**: the root config pins
+  `@opencode-ai/plugin`/`@opencode-ai/sdk` exactly 1.18.16, while OMO 2.2.11
+  resolves its own nested plugin/SDK exactly 1.18.13. Never assert root equals
+  nested. Public source stays lock-free; installed layouts require at least
+  one supported lock (`package-lock.json` or `bun.lock`) and validate every
+  lock present.
 - **`compactSidebar`** now defaults to `true`: the agent sidebar renders
   compactly out of the box; set it `false` to restore the old spacing.
-- **Background result handling is corrected**: child events are attributed to
-  the actual child session, background `session.error` results are reported,
-  and fallback races reconcile to the winning child result instead of a stale
-  competing outcome.
+- **Background result handling was corrected in 2.2.8**: child events are
+  attributed to the actual child session, background `session.error` results
+  are reported, and fallback races reconcile to the winning child result
+  instead of a stale competing outcome.
 - **Terminal lifecycle reconciliation is automatic**: after a terminal result is
   injected, the scheduler lifecycle-reconciles the job automatically. The
   Orchestrator must still consume and verify that result before advancing.
@@ -199,7 +228,7 @@ Cross-preset built-in override:
 - **Council is still native and parallel**: it remains compatible with
   `subagent_depth: 1`. Councillor rows are hidden from the sidebar, while their
   tasks and multiplexer panes remain operational.
-- **Existing 2.2.7 behavior otherwise remains unchanged**: `/preset`,
+- **Established behavior otherwise remains unchanged**: `/preset`,
   process-local `wait_for_user`, council execution, child attribution,
   fallback/error handling, and task-fit rejection retain their established
   semantics.
@@ -217,22 +246,27 @@ Plugin or configuration changes require an OpenCode restart.
 - OpenAI hides raw chain-of-thought by design. OpenCode already requests
   reasoning summaries and encrypted multi-turn continuity; do not duplicate
   those options in agent config.
-- OpenCode 1.18.4 improves provider effort handling and context-overflow
-  recognition. This setup still
+- OpenCode 1.18.16 is the pinned host. Provider effort handling and
+  context-overflow recognition improvements (introduced in 1.18.4) remain in
+  effect. This setup still
   keeps its explicit, tested OAuth-safe `limit` values (`context: 500000`,
   `input: 372000`, `output: 128000`) and explicit `max` variants. Keep fallback
   effort in model-level `options` so cross-provider agent fallback arrays do
   not leak OpenAI-specific settings.
 - Pro serialization is now supported, but do not change this setup's current
   Sol route speculatively. Evaluate any Pro route separately before adopting it.
-- OpenCode 1.18.4 supports `subagent_depth` with a default of `1`; this setup
-  explicitly sets `"subagent_depth": 1` in `opencode.json`.
+- `subagent_depth` support (default `1`, introduced in OpenCode 1.18.4) remains;
+  this setup explicitly sets `"subagent_depth": 1` in `opencode.json`.
+- Do not confuse the OMO background scheduler ("V2") with the experimental
+  OpenCode v2: OpenCode v2 lacks required runtime parity, is deferred, and is
+  not installed. Recursive peer delegation is a separate nested-safe OMO
+  project; keep `subagent_depth: 1` until that project lands.
 
 ### Direct Kimi K3 routing
 
 - Keep the local selector `kimi-for-coding/kimi-k3-1m`, but map it to the
   canonical direct API wire ID `k3`; `k3[1m]` is not a valid direct wire ID.
-- `options.effort: "max"` is intrinsic. OpenCode 1.18.4 may serialize
+- `options.effort: "max"` is intrinsic. OpenCode may serialize
   `thinking: {"type":"adaptive","display":"summarized"}` alongside
   `output_config.effort: "max"`. The request must still omit `temperature`,
   `budgetTokens`, `budget_tokens`, and `reasoningEffort`.

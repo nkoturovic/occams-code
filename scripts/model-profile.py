@@ -58,20 +58,27 @@ def parse_jsonc(path: Path) -> dict[str, Any]:
     return json.loads(stripped)
 
 
+# Exact oh-my-opencode-slim target for the generated config.
+OMO_VERSION = "2.2.11"
+OMO_SCHEMA_URL = (
+    f"https://unpkg.com/oh-my-opencode-slim@{OMO_VERSION}/"
+    "oh-my-opencode-slim.schema.json"
+)
+
 # ─── Agent role defaults (skills, MCPs — identical across all presets) ─
 
 AGENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "orchestrator": {
         "skills": ["*"],
-        "mcps": ["web-search-prime", "websearch"],
+        "mcps": ["web-search-prime"],
     },
     "oracle": {
         "skills": [],
-        "mcps": ["web-search-prime", "websearch", "context7"],
+        "mcps": ["web-search-prime", "context7"],
     },
     "designer": {
         "skills": ["agent-browser"],
-        "mcps": ["web-search-prime", "websearch", "context7", "zai_vision"],
+        "mcps": ["web-search-prime", "context7", "zai_vision"],
     },
     "explorer": {
         "variant": "high",
@@ -81,7 +88,7 @@ AGENT_DEFAULTS: dict[str, dict[str, Any]] = {
     "librarian": {
         "variant": "high",
         "skills": [],
-        "mcps": ["web-search-prime", "websearch", "context7", "gh_grep"],
+        "mcps": ["web-search-prime", "context7", "gh_grep"],
     },
     "fixer": {
         "variant": "high",
@@ -94,6 +101,24 @@ AGENT_DEFAULTS: dict[str, dict[str, Any]] = {
         "mcps": ["zai_vision"],
     },
 
+}
+
+# ─── Built-in websearch capability (OMO 2.2.11+) ──────────────────────
+# OMO 2.2.11 removed the plugin-provided websearch MCP; OpenCode's built-in
+# `websearch` tool (hosted Exa) replaces it. Preserve the former role
+# capability matrix explicitly: roles that had the plugin MCP get
+# permission.websearch=allow; roles that lacked it get an explicit deny so the
+# MCP removal cannot silently grant them search. Council/councillor roles get
+# no override — OMO applies a later wildcard deny that already removes search
+# from their visible tools.
+WEBSEARCH_PERMISSIONS: dict[str, str] = {
+    "orchestrator": "allow",
+    "oracle": "allow",
+    "designer": "allow",
+    "librarian": "allow",
+    "explorer": "deny",
+    "fixer": "deny",
+    "observer": "deny",
 }
 
 
@@ -341,6 +366,10 @@ def build_agent_config(agent_name: str, override: dict[str, Any],
     config["skills"] = defaults.get("skills", [])
     config["mcps"] = defaults.get("mcps", [])
 
+    # Built-in websearch capability matrix (see WEBSEARCH_PERMISSIONS)
+    if agent_name in WEBSEARCH_PERMISSIONS:
+        config["permission"] = {"websearch": WEBSEARCH_PERMISSIONS[agent_name]}
+
     # NOTE: Per-model options (thinking, reasoningEffort) are NOT injected here.
     # They live in the model definitions in opencode.json, which are model-specific
     # and don't leak to fallback models when model-array fallback triggers.
@@ -437,7 +466,7 @@ def build_council(council_map: dict[str, Any] | None, active_preset: str = "cust
 def build_full_config(model_map: dict[str, Any]) -> dict[str, Any]:
     """Generate the complete oh-my-opencode-slim.json from model-map input."""
     return {
-        "$schema": "https://unpkg.com/oh-my-opencode-slim@2.2.8/oh-my-opencode-slim.schema.json",
+        "$schema": OMO_SCHEMA_URL,
         "preset": model_map.get("preset", "custom"),
         "disabled_agents": model_map.get("disabled_agents", []),
         "multiplexer": model_map.get("multiplexer", {"type": "none"}),
@@ -450,13 +479,14 @@ def build_full_config(model_map: dict[str, Any]) -> dict[str, Any]:
             model_map.get("presets", {}),
             model_map.get("fallback_chains", FALLBACK_CHAINS),
         ),
+        # OMO 2.2.11 strict FailoverConfigSchema: only enabled/maxRetries
+        # remain. Legacy timeoutMs/retryDelayMs/retry_on_empty/runtimeOverride
+        # were removed upstream (silently stripped by z.preprocess at parse
+        # time). fallback.chains is not a schema key — chains are derived from
+        # the ordered per-agent `model` arrays above.
         "fallback": {
             "enabled": True,
-            # NOTE: timeoutMs/retryDelayMs are schema-valid but only enabled
-            # and retry_on_empty are actively used by v2.0.4+ runtime.
-            "timeoutMs": 60000,
-            "retryDelayMs": 500,
-            "retry_on_empty": True,
+            "maxRetries": 3,
         },
         "council": build_council(model_map.get("council"), model_map.get("preset", "custom")),
     }

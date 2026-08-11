@@ -22,20 +22,20 @@ cd .. && git clone https://github.com/nkoturovic/occams-code.git && cd occams-co
 ## What's Included
 
 - **`oc` launcher** (`bin/oc`) — Interactive preset picker, project initialization, health checks, and permission toggles
-- **9 presets** — `balanced` (default) and `cheap` are OpenRouter-only; `deepseek`, `premium`, `custom`, `openai`, opt-in `openai-fast`, `kimi`, and `qwen` use additional providers
+- **10 presets** — `balanced` (default) and `cheap` are OpenRouter-only; `deepseek`, `premium`, `custom`, `openai`, opt-in `openai-fast`, `kimi`, `qwen`, and `glm-alibaba` use additional providers
 - **6 OpenCode scripts** — Config generator, model health check, project init, state detection, log cleanup, interactive installer
 - **Slash commands** — Repository-provided commands are tracked under `commands/`. Installed oh-my-opencode-slim may also expose prompt commands such as `/deepwork`, `/loop`, and `/reflect`; these inject workflow prompts rather than providing execution engines or automatic continuation.
 - **oh-my-opencode-slim** plugin — 7 agent roles with curated models, fallback chains, and council multi-LLM consensus
 - **model-profile.jsonc** — Model-mapping source of truth. Edit, run `oc --sync-profile` to regenerate oh-my-opencode-slim.json, restart. Per-agent MCP/skill assignments live in oh-my-opencode-slim.json (committed preset). Plus per-project overrides via `.opencode/oh-my-opencode-slim.jsonc`
-- **5 MCP servers** — context7 (library docs), gh_grep (grep.app code search), websearch (Exa), zai_vision (image analysis), and web-search-prime (Z.AI web search). Z.AI MCPs require `Z_AI_API_KEY`.
+- **MCP servers** — Plugin MCPs from oh-my-opencode-slim 2.2.11: context7 (library docs) and gh_grep (grep.app code search). Opt-in Z.AI MCPs: zai_vision (image analysis) and web-search-prime (Z.AI web search) — these remain separate and require `Z_AI_API_KEY`. Web search is not a plugin MCP: OpenCode 1.18.16's built-in `websearch` uses hosted Exa (see [MCP Servers](#mcp-servers)).
 - **OpenCode skills** — OpenCode-specific skills are tracked under `skills/`; universal skills such as audio-analysis, video-analysis, and lecture-notes come from occams-agentic.
 
 ### Prerequisites
 
 - [**occams-agentic**](https://github.com/nkoturovic/occams-agentic) — must be installed first (provides `~/.agents/` with skills, scripts, and wiki)
-- [OpenCode](https://github.com/sst/opencode) (`npm install -g opencode` or `bun install -g opencode`)
+- [OpenCode](https://opencode.ai) exactly 1.18.16 — install via the official path at <https://opencode.ai/docs/install>
 - Python 3.10+, Bash 4.0+, [jq](https://stedolan.github.io/jq/), git, curl
-- `npm` or `bun` (for installing the oh-my-opencode-slim plugin)
+- `npm` or `bun` (for installing the exact plugin + root OpenCode graph)
 - An OpenRouter API key for the out-of-box `balanced` or `cheap` preset; additional providers are optional
 
 <details>
@@ -57,7 +57,7 @@ git clone https://github.com/nkoturovic/occams-code.git && cd occams-code
 The installer:
 
 1. Copies OpenCode-specific scripts, commands, configs, AGENTS.md to `~/.config/opencode/`
-2. Installs the exact `oh-my-opencode-slim@2.2.8` plugin
+2. Installs the exact direct graph: `oh-my-opencode-slim@2.2.11` plus root `@opencode-ai/plugin@1.18.16` and `@opencode-ai/sdk@1.18.16` (OMO's managed nested plugin/SDK remain 1.18.13 — intentionally different contracts)
 3. Sets up API keys (interactively, shell-visible in `~/.config/secrets/env`)
 
 > **Note:** `~/.agents/` (skills, scripts, wiki) is set up by occams-agentic's `bootstrap.sh` — run that first.
@@ -121,6 +121,7 @@ Open `~/.agents/wiki/` in [Obsidian](https://obsidian.md) for the best experienc
 | `openai-fast` | Opt-in faster OpenAI route | OpenAI OAuth (`/connect`) | Fast/Priority transport with the same GPT-5.6 Sol/Terra role configuration as `openai` |
 | `kimi` | K3-first coding | Kimi + OpenAI OAuth (`/connect`) + DeepSeek | Intrinsic-max Kimi K3 1M (orchestrator), GPT-5.5 Fast xhigh (oracle), GPT-5.6 Sol Fast high (fixer/support roles/chair), K3 + GPT-5.5 Fast + DeepSeek council reviewers |
 | `qwen` | Qwen-first coding | Alibaba Qwen (`/connect`) + OpenAI OAuth (`/connect`) + DeepSeek | Qwen 3.8 Max Preview xhigh (orchestrator), GPT-5.5 Fast xhigh (oracle), GPT-5.6 Sol Fast high (fixer/support roles/chair), Qwen xhigh + GPT-5.5 Fast xhigh + DeepSeek V4 Pro max council reviewers |
+| `glm-alibaba` | GLM-first on Alibaba billing | Alibaba Qwen (`/connect`) + OpenAI OAuth (`/connect`) + DeepSeek | GLM-5.2 via Alibaba Token Plan (orchestrator/librarian), GPT-5.6 Sol (oracle/fixer), GPT-5.6 Terra (explorer/designer/observer), DeepSeek V4 Pro (council) |
 
 **The default `balanced` and budget `cheap` presets work fully with just an OpenRouter key.** The other presets require additional API keys or subscriptions for their primary routes.
 
@@ -128,7 +129,9 @@ Open `~/.agents/wiki/` in [Obsidian](https://obsidian.md) for the best experienc
 
 `kimi` keeps the local selector `kimi-for-coding/kimi-k3-1m` but maps it to the canonical direct API wire model `k3`; `k3[1m]` is not a valid direct wire ID. K3 uses intrinsic max effort, text+image input, and no temperature. Its 1,048,576-token context and 131,072-token output are declared metadata expected for entitled plans; no successful request above 262,144 tokens has been locally proven. Every GPT route in the preset and council uses Fast/Priority transport. The K3 orchestrator's first fallback is the dedicated GPT-5.6 Sol Fast-high alias; the fixer uses GPT-5.6 Sol Fast high with K3 and DeepSeek fallbacks. The repository default remains `balanced`.
 
-`qwen` is the public/source Qwen counterpart to `kimi`: only the direct Kimi lead and council reviewer are replaced. It uses the exact built-in selector `alibaba-token-plan/qwen3.8-max-preview` at explicit `xhigh` reasoning with no explicit temperature; there is no stable `qwen3.8-max` alias. OpenCode 1.18.4/models.dev supplies the OpenAI-compatible adapter, base URL, 1,000,000-token context, 131,072-token output, text/image/video input, and low/medium/xhigh variants, so `config/opencode.json` intentionally has no Alibaba provider block. The built-in `alibaba-token-plan` path is preferred for OpenCode; do not copy the official manual `@ai-sdk/anthropic` + `/compatible-mode/v1` recipe over it because that recipe conflicts with Qwen's protocol-specific endpoint table and creates a separate provider. `/connect` writes provider-keyed credentials to `~/.local/share/opencode/auth.json`, outside this repository; no Qwen secret belongs in the repo or installer prompts. One minimal live empty-directory `--pure` canary with the exact preview ID and `--variant xhigh` identified `qwen3.8-max-preview` and returned exactly `QWEN_CANARY_OK`, proving stored `/connect` auth, built-in routing, preview-ID acceptance, and a response. It did not test long context, vision/video, tools, or large reasoning consumption. Qwen's direct-role temperature remains omitted because the server default/clamp yields 0.6 and a role temperature would propagate to fallback models. The built-in limit remains 1,000,000 context / 131,072 output; 983,616 is a manual-client cap, not the built-in model limit. The inherited Kimi and OpenRouter Kimi fallbacks, public skills/MCPs, GPT-5.5 Fast xhigh oracle, Sol Fast support roles/chair, and DeepSeek V4 Pro max council reviewer remain unchanged. The repository default remains `balanced`.
+`qwen` is the public/source Qwen counterpart to `kimi`: only the direct Kimi lead and council reviewer are replaced. It uses the exact built-in selector `alibaba-token-plan/qwen3.8-max-preview` at explicit `xhigh` reasoning with no explicit temperature; there is no stable `qwen3.8-max` alias. OpenCode 1.18.16's built-in catalog (`models.opencode.ai`) supplies the OpenAI-compatible adapter, base URL, 1,000,000-token context, 131,072-token output, text/image/video input, and low/medium/xhigh variants, so `config/opencode.json` intentionally has no Alibaba provider block. The built-in `alibaba-token-plan` path is preferred for OpenCode; do not copy the official manual `@ai-sdk/anthropic` + `/compatible-mode/v1` recipe over it because that recipe conflicts with Qwen's protocol-specific endpoint table and creates a separate provider. `/connect` writes provider-keyed credentials to `~/.local/share/opencode/auth.json`, outside this repository; no Qwen secret belongs in the repo or installer prompts. One minimal live empty-directory `--pure` canary with the exact preview ID and `--variant xhigh` identified `qwen3.8-max-preview` and returned exactly `QWEN_CANARY_OK`, proving stored `/connect` auth, built-in routing, preview-ID acceptance, and a response. It did not test long context, vision/video, tools, or large reasoning consumption. Qwen's direct-role temperature remains omitted because the server default/clamp yields 0.6 and a role temperature would propagate to fallback models. The built-in limit remains 1,000,000 context / 131,072 output; 983,616 is a manual-client cap, not the built-in model limit. The inherited Kimi and OpenRouter Kimi fallbacks, public skills/MCPs, GPT-5.5 Fast xhigh oracle, Sol Fast support roles/chair, and DeepSeek V4 Pro max council reviewer remain unchanged. The repository default remains `balanced`.
+
+`glm-alibaba` uses the same GLM-5.2 model as `custom` for its lead roles but bills it through Alibaba Token Plan (`alibaba-token-plan/glm-5.2` via `/connect`) instead of Z.AI (`zai-coding-plan/glm-5.2`) — same model, different provider. OpenAI OAuth GPT-5.6 Sol/Terra covers the oracle, fixer, explorer, designer, and observer support roles, and DeepSeek V4 Pro remains the council route. It is opt-in (the interactive installer never auto-recommends it); selecting it adds the Alibaba Qwen, OpenAI, and DeepSeek provider routes. The repository default remains `balanced`.
 
 `/preset` uses TUI autocomplete to select a preset and writes that choice to
 configuration. It does not hot-swap the active conversation; reload OpenCode or
@@ -203,12 +206,13 @@ OpenCode-specific scripts (universal scripts like `project-init.py`, `transcribe
 
 Multi-LLM consensus for high-stakes decisions. Runs multiple models in parallel and synthesizes their responses.
 
-omo-slim 2.2.8 keeps council native and parallel with `subagent_depth: 1`.
+omo-slim 2.2.11 keeps council native and parallel with `subagent_depth: 1`.
 Councillor rows are hidden from the sidebar, while their tasks and multiplexer
-panes remain operational. The release also corrects child attribution,
+panes remain operational. Release 2.2.8 also corrected child attribution,
 background `session.error` reporting, and fallback-race reconciliation. A
 task-fit rejection is not successful completion: re-route the assignment or
-surface the rejection instead of retrying the same mismatched child.
+surface the rejection instead of retrying the same mismatched child. 2.2.11
+also removed the `/interview` command and the delegate-retry hook.
 
 Terminal jobs automatically lifecycle-reconcile after their result is injected,
 but the Orchestrator must still consume and verify the result. The
@@ -225,20 +229,36 @@ Current config uses supported `multiplexer` and preset-scoped council synthesis;
 removed top-level `tmux` and `council.master` keys are invalid. Keep
 `backgroundJobs.strategy` omitted so the schema default `latest` remains active;
 also omit `backgroundJobs.maxRetainedSnapshots` and
-`backgroundJobs.continueOnIdle` for no snapshot retention and the 2.2.8 default
-`false`. Do not adopt `checkpoint-compatible` without cache telemetry.
+`backgroundJobs.continueOnIdle` — omission keeps the upstream defaults, which are
+identical in 2.2.8 and 2.2.11 (`maxRetainedSnapshots: 20`,
+`continueOnIdle: false`). Do not adopt `checkpoint-compatible` without cache
+telemetry.
 
 ### MCP Servers
 
-**Default (3, always enabled):**
+**Plugin MCPs (from oh-my-opencode-slim 2.2.11, always enabled):**
 
 | Server | Purpose |
 |--------|---------|
 | **context7** | Remote library documentation lookup |
 | **gh_grep** | Search code across open-source repos via grep.app |
-| **websearch** | Exa web search, plugin-built, free tier (set `EXA_API_KEY` for higher quotas) |
 
-**Opt-in (2 — only if you set `Z_AI_API_KEY`):**
+**Built-in web search (not an MCP):** OpenCode 1.18.16 provides a built-in
+`websearch` tool backed by hosted Exa — it requires no API key and, while
+`EXA_API_KEY` stays unset, sends no key material. A non-empty exported
+`EXA_API_KEY` *is* honored (OpenCode appends it to the hosted Exa MCP URL as
+`?exaApiKey=<key>`), so keyless mode requires it unset: the `oc` launcher
+unsets it after the shared env load, the installer refuses to run while it
+is set in the environment or actively assigned in `~/.config/secrets/env`,
+and the doctor flags a non-empty value as CRITICAL. The launcher/install
+environment sets `OPENCODE_ENABLE_EXA=1` (registers hosted Exa search) and
+`OPENCODE_WEBSEARCH_PROVIDER=exa` (pins deterministic routing; without the
+override, OpenCode selects per session between hosted providers). Per-role
+access is preserved: orchestrator, oracle, designer, and librarian may use
+`websearch`; explorer, fixer, and observer are denied; council/councillors
+remain denied by OMO role permissions.
+
+**Opt-in Z.AI MCPs (only if you set `Z_AI_API_KEY`):**
 
 | Server | Purpose |
 |--------|---------|

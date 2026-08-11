@@ -33,6 +33,18 @@ export OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=1
 # (provider/transform.ts: OUTPUT_TOKEN_MAX = 32_000). Allows model.limit.output
 # to take effect up to this value. GLM-5.2 supports up to 131072.
 export OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=131072
+# Built-in websearch (omo-slim 2.2.11 removed the plugin websearch MCP):
+# enable the host's hosted Exa search and pin deterministic provider routing
+# (without the override, OpenCode 1.18.16 hashes session IDs between Exa and
+# Parallel). Explicit caller values always win.
+export OPENCODE_ENABLE_EXA="${OPENCODE_ENABLE_EXA:-1}"
+export OPENCODE_WEBSEARCH_PROVIDER="${OPENCODE_WEBSEARCH_PROVIDER:-exa}"
+# Keyless hosted Exa requires EXA_API_KEY to be unset: OpenCode 1.18.16
+# honors a non-empty value by appending it to the hosted Exa MCP URL as
+# ?exaApiKey=<key>. The shared env (~/.config/secrets/env via ~/.profile)
+# is loaded by the parent shell before this launcher runs, so drop any
+# inherited key here — before the doctor and OpenCode ever see it.
+unset EXA_API_KEY
 
 # Resolve project config: prefer .jsonc, fall back to .json (matches omo-slim behavior)
 PROJECT_CONFIG=""
@@ -298,11 +310,15 @@ run_doctor() {
   fi
 
   # Model config validation (opencode.json + slim.json integrity)
+  # --require-runtime-cache: the launcher manages a real installed layout, so
+  # an absent/unknown active OMO runtime cache is CRITICAL here (unlike the
+  # lock-free public source tree, where the doctor stays cache-tolerant).
   if command -v python3 &>/dev/null && [[ -f "$HOME/.config/opencode/scripts/doctor-model-check.py" ]]; then
     echo ""
     python3 "$HOME/.config/opencode/scripts/doctor-model-check.py" \
       --core-config "$CORE_CONFIG" \
       --slim-config "$CONFIG" \
+      --require-runtime-cache \
       --auth-config "$HOME/.local/share/opencode/auth.json" || status=1
   fi
 
