@@ -108,11 +108,19 @@ mkdir "$CONF_HOME/.octet/config.toml"
 rc=0; toml_dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
 [[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$toml_dir_err" || fail "install.sh oct failed to reject config.toml dir (rc=$rc): $toml_dir_err"
 rmdir "$CONF_HOME/.octet/config.toml"
+mkfifo "$CONF_HOME/.octet/config.toml"
+rc=0; toml_fifo_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
+[[ "$rc" -ne 0 ]] && grep -q 'not a regular file' <<<"$toml_fifo_err" || fail "install.sh oct failed to reject config.toml FIFO (rc=$rc): $toml_fifo_err"
+rm -f "$CONF_HOME/.octet/config.toml"
 rm -f "$CONF_OCT/presets.jsonc"
 mkdir "$CONF_OCT/presets.jsonc"
 rc=0; pre_dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
 [[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$pre_dir_err" || fail "install.sh oct failed to reject presets.jsonc dir (rc=$rc): $pre_dir_err"
 rmdir "$CONF_OCT/presets.jsonc"
+mkfifo "$CONF_OCT/presets.jsonc"
+rc=0; pre_fifo_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
+[[ "$rc" -ne 0 ]] && grep -q 'not a regular file' <<<"$pre_fifo_err" || fail "install.sh oct failed to reject presets.jsonc FIFO (rc=$rc): $pre_fifo_err"
+rm -f "$CONF_OCT/presets.jsonc"
 ok "install.sh oct dry-run, idempotency, conflict safety, symlink warning, and starter config copies"
 
 # 2. oct --help, --version, presets, and comment-preserving oct use
@@ -278,9 +286,9 @@ _, v_env = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohom
 assert v_env["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup,octet-voice", v_env
 _, v_off = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, voice=False)
 assert v_off["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_off
-for hflag in ("--plain", "--print", "--rpc"):
-    _, v_hl = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, extra_args=[hflag])
-    assert v_hl["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", (hflag, v_hl)
+for hargs in (["--plain"], ["--print"], ["--headless"], ["--mode", "rpc"], ["--mode=rpc"], ["--mode", "json"], ["--mode=json"]):
+    _, v_hl = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, extra_args=hargs)
+    assert v_hl["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", (hargs, v_hl)
 PY
 ok "Team/Solo launch args, voice auto-default, CLI edge fixes, blockers fail-fast, 4 KiB guard, and zero config mutation"
 

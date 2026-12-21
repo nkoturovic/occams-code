@@ -1260,6 +1260,18 @@ def _has_flag(args: list[str], *names: str) -> bool:
     pre = args[: args.index("--")] if "--" in args else args
     return any(a in names or any(a.startswith(f"{n}=") for n in names) for a in pre)
 
+def _is_noninteractive(args: list[str]) -> bool:
+    pre = args[: args.index("--")] if "--" in args else args
+    if _has_flag(pre, "--plain", "--print", "--headless", "--rpc"):
+        return True
+    modes = ("rpc", "json", "plain", "print", "headless")
+    for idx, a in enumerate(pre):
+        if a.startswith("--mode=") and a.split("=", 1)[1].lower() in modes:
+            return True
+        if a == "--mode" and idx + 1 < len(pre) and pre[idx + 1].lower() in modes:
+            return True
+    return False
+
 def plan_launch(
     cdir: Path, cwd: Path, env: dict[str, str], ohome: Path, *, preset: str | None = None, solo: bool = False,
     trust: bool = False, safe: bool = False, mcp: bool = False, voice: bool | None = None,
@@ -1283,7 +1295,7 @@ def plan_launch(
             raise ValueError(f"unknown preset '{preset}' (available: {', '.join(card['presets']) or 'none'})")
         if card["blockers"]:
             raise ValueError(card["blockers"][0])
-        use_voice = ("octet-voice" in card["exts"] and not _has_flag(extra, "--plain", "--print", "--rpc")) if voice is None else voice
+        use_voice = ("octet-voice" in card["exts"] and not _is_noninteractive(extra)) if voice is None else voice
         exts = ["octet-subagents", "occams-lineup", *(["octet-mcp"] if mcp else []), *(["octet-voice"] if use_voice else [])]
         env["OCTET_EXTENSIONS"] = ",".join(exts)
         args.extend(["--extension-dir", str(repo_root() / "extensions")])

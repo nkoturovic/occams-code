@@ -69,7 +69,7 @@ Both `oc` and `oct` share a single stdlib kernel:
 |---|---|
 | `oct` | Open Launch Card TUI on interactive TTY (direct launch if non-TTY) |
 | `oct --go` / `oct -q` | Skip TUI and launch the default preset immediately |
-| `oct -p <preset>` | Launch Team mode with the named preset (pass `-- --print` for Octet print mode) |
+| `oct -p <preset>` | Launch Team mode with the named preset (pass `--print` for Octet print mode) |
 | `oct --solo` | Launch pure native Octet with `--no-extensions` |
 | `oct --trust` / `--safe` | Pass `--workspace-trusted` or `--safe-mode` |
 | `oct --mcp` / `--browser` / `--voice` / `--no-voice` | Include `octet-mcp`, or toggle `octet-voice` (auto-enabled in interactive Team mode when installed) |

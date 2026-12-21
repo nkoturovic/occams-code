@@ -229,6 +229,10 @@ mkdir "$CONF_CFG/opencode.jsonc"
 rc=0; cfg_dir_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
 [[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$cfg_dir_err" || fail "install.sh oc failed to reject opencode.jsonc dir (rc=$rc): $cfg_dir_err"
 rmdir "$CONF_CFG/opencode.jsonc"
+mkfifo "$CONF_CFG/opencode.jsonc"
+rc=0; cfg_fifo_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
+[[ "$rc" -ne 0 ]] && grep -q 'not a regular file' <<<"$cfg_fifo_err" || fail "install.sh oc failed to reject opencode.jsonc FIFO (rc=$rc): $cfg_fifo_err"
+rm -f "$CONF_CFG/opencode.jsonc"
 ok "install.sh PATH auto-detect, dangling symlink preservation, conflict safety, and --migrate-v1"
 
 # 11. oc use symlink-safe atomic write + null preset / null presets JSON edge cases

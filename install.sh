@@ -100,6 +100,9 @@ copy_starter() {
   if [[ ! -L "$dst" && -d "$dst" ]]; then
     echo "error: $dst is a directory (expected a config file)" >&2
     return 1
+  elif [[ ! -L "$dst" && -e "$dst" && ! -f "$dst" ]]; then
+    echo "error: $dst is not a regular file (expected a config file)" >&2
+    return 1
   elif [[ -e "$dst" || -L "$dst" ]]; then
     echo "[keep] $dst already exists (leaving customizations intact)"
   else
@@ -151,6 +154,9 @@ install_oct() {
 
   if [[ ! -L "$OCTET_DIR/config.toml" && -d "$OCTET_DIR/config.toml" ]]; then
     echo "error: $OCTET_DIR/config.toml is a directory (expected a regular file)" >&2
+    return 1
+  elif [[ ! -L "$OCTET_DIR/config.toml" && -e "$OCTET_DIR/config.toml" && ! -f "$OCTET_DIR/config.toml" ]]; then
+    echo "error: $OCTET_DIR/config.toml is not a regular file (expected a regular file)" >&2
     return 1
   elif [[ -L "$OCTET_DIR/config.toml" ]]; then
     echo "[warn] $OCTET_DIR/config.toml is a symlink (Octet requires a regular file; replace it manually before launching)" >&2
