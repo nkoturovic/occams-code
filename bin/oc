@@ -45,7 +45,6 @@ PLAN_PROVIDERS = {
     "alibaba-token-plan", "qwen-token-plan", "zai-coding-plan",
     "kimi-for-coding", "kimi-coding", "kimi-code-plan-global", "kimi-code-plan-cn",
 }
-HIGH_COST_API_PROVIDERS = {"anthropic", "openrouter", "openai", "google", "xai", "mistral"}
 SKIP_FLAGS = {"--standalone", "--server", "-h", "--help", "-v", "--version", "--completions"}
 DEFAULT_VARIANTS = ("", "low", "medium", "high", "xhigh", "max")
 _MID_RE = re.compile(r"^[!-~]{1,120}$")
@@ -249,13 +248,13 @@ def fmt_council(council: object) -> str:
     return " · ".join(parts)
 
 def _classify_provider(pid: str, oauth_ids: set[str], custom_urls: Mapping[str, str]) -> str:
-    if pid in oauth_ids or pid in OAUTH_ONLY_PROVIDERS:
+    if (pid in oauth_ids and pid != "openrouter") or pid in OAUTH_ONLY_PROVIDERS:
         return "sub"
     if pid in PLAN_PROVIDERS:
         return "plan"
     if (url := custom_urls.get(pid)) and core.is_local_url(url):
         return "local"
-    return "api$" if pid in HIGH_COST_API_PROVIDERS else "api"
+    return "api"
 
 def detect_provider_info(env: Mapping[str, str], cdir: Path, ddir: Path) -> tuple[dict[str, str], dict[str, str]]:
     ready = {pid for pid, keys in PROVIDER_ENV.items() if any(env.get(k) for k in keys)}
@@ -385,8 +384,7 @@ def build_card_data(
     notes.extend(m for lvl, m in _perm_and_legacy_checks(cdir, ddir, sec_env or secrets_env_path()) if lvl == "warn")
     if unverified:
         notes.append(f"Unverified providers: {', '.join(unverified)} (press a or run oc auth login)")
-    paid = not solo and any(r.get("auth") == "api$" for r in roles_all)
-    notices = ["Note: uses pay-per-token API (api$)"] if paid else []
+    notices: list[str] = []
     if auth_map.get("openai") == "sub" and str(env.get("OPENAI_API_KEY") or "").strip():
         notices.append("Note: OPENAI_API_KEY also set alongside openai OAuth")
     return {
@@ -684,7 +682,7 @@ def _run_tui(
             unready = sorted({r["provider"] for r in res if not r["ready"] and r["provider"] != "-"})
             rows = [(r["role"], r["model"] + (f" (+{r['fallbacks']})" if r["fallbacks"] else ""), r["variant"],
                      f"{core.fmt_provider(r)} {'✓' if r['ready'] else '!'}" if r["provider"] != "-" else "-") for r in res]
-            return rows, cok, rnote, unready, any(r["auth"] == "api$" for r in res)
+            return rows, cok, rnote, unready
 
         def _edit(k: str, idx: int, role: str) -> bool:
             agents, cr = box["agents"], box["res"][idx]

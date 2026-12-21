@@ -14,7 +14,7 @@
   "disabled_hooks": ["apply-patch"],
 
   "presets": {
-    // Default: OpenAI OAuth subscription + cross-family oracle + Pareto explorer (zero api$ default).
+    // Default: OpenAI OAuth subscription + cross-family oracle + Pareto explorer.
     "frontier": {
       "orchestrator": { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "high" }, { "id": "openai/gpt-6.2-sol", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
       "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "xhigh" }] },
@@ -38,7 +38,7 @@
       "designer":     { "model": "deepseek/deepseek-flash", "variant": "high" },
       "explorer":     { "model": "deepseek/deepseek-flash", "variant": "low" }
     },
-    // Single-key OpenRouter Pareto-smart lineup using floating `~` aliases (api$).
+    // Single-key OpenRouter Pareto-smart lineup using floating `~` aliases (api).
     "openrouter": {
       "orchestrator": { "model": "openrouter/~anthropic/claude-sonnet-latest", "variant": "high" },
       "oracle":       { "model": "openrouter/~openai/gpt-sol-latest", "variant": "xhigh" },
@@ -46,7 +46,7 @@
       "designer":     { "model": "openrouter/~google/gemini-flash-latest", "variant": "high" },
       "explorer":     { "model": [{ "id": "openrouter/~deepseek/deepseek-flash-latest", "variant": "low" }, { "id": "openrouter/meta/muse-ember-1.1", "variant": "low" }] }
     },
-    // Explicit opt-in pay-per-token frontier APIs (api$).
+    // Explicit opt-in frontier APIs (api).
     "api-max": {
       "orchestrator": { "model": [{ "id": "anthropic/claude-opus-5-5", "variant": "high" }, { "id": "openrouter/~anthropic/claude-opus-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
       "oracle":       { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "xhigh" }, { "id": "openrouter/~openai/gpt-astra-latest", "variant": "xhigh" }, { "id": "openrouter/~google/gemini-neon-latest", "variant": "high" }] },

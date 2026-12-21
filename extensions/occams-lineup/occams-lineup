@@ -161,8 +161,6 @@ def render_command(lineup: Mapping[str, Any] | None) -> str:
     else:
         lines.append("(no subagent roles configured)")
     lines.extend(["", f"Review: {'✓' if lineup.get('cross_family', True) else '!'} {_review_status(lineup)}"])
-    if str(lead.get("auth") or "").strip() == "api$" or any(r["auth"] == "api$" for r in roles):
-        lines.append("Note: uses pay-per-token API (api$)")
     return "\n".join(lines)
 
 def handle_initialize(params: Any, state: dict[str, Any]) -> dict[str, Any]:

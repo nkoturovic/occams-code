@@ -56,12 +56,12 @@ PROVIDER_ENV: dict[str, tuple[str, ...]] = {
 CREDENTIAL_FILES: dict[str, tuple[tuple[str, ...], str]] = {
     "codex.json": (("codex",), "sub"), "copilot.json": (("github-copilot", "copilot"), "sub"),
     "kimi.json": (("kimi-coding-subscription",), "sub"), "meta.json": (("meta-subscription",), "sub"),
-    "openrouter.json": (("openrouter-oauth",), "api$"), "grok.json": (("xai-subscription", "grok"), "sub"),
+    "openrouter.json": (("openrouter-oauth",), "api"), "grok.json": (("xai-subscription", "grok"), "sub"),
 }
 OAUTH_LOGIN_PROVIDERS: tuple[tuple[str, str, str, str], ...] = (
     ("codex", "ChatGPT Codex OAuth", "codex", "sub"), ("copilot", "GitHub Copilot OAuth", "github-copilot", "sub"),
     ("kimi", "Kimi Code OAuth", "kimi-coding-subscription", "sub"), ("meta", "Meta Muse OAuth", "meta-subscription", "sub"),
-    ("grok", "SuperGrok / xAI OAuth", "xai-subscription", "sub"), ("openrouter", "OpenRouter OAuth (API key)", "openrouter-oauth", "api$"),
+    ("grok", "SuperGrok / xAI OAuth", "xai-subscription", "sub"), ("openrouter", "OpenRouter OAuth (API key)", "openrouter-oauth", "api"),
 )
 ENV_AUTH_SUMMARY: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("qwen-token-plan", ("QWEN_TOKEN_PLAN_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY")), ("kimi-coding", ("KIMI_API_KEY",)),
@@ -73,11 +73,6 @@ PLAN_PROVIDERS = {
     "qwen-token-plan", "qwen-token-plan-individual", "qwen-token-plan-cn", "kimi-coding",
     "zai-coding-cn", "opencode-go", "xiaomi-token-plan-ams", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp",
 }
-HIGH_COST_API_PROVIDERS = {
-    "anthropic", "openai", "openrouter", "openrouter-oauth", "gemini",
-    "vertex", "xai", "mistral", "bedrock", "azure-openai", "vercel-ai-gateway",
-}
-HIGH_COST_CUSTOM_HOSTS = ("anthropic.com", "openai.com", "openrouter.ai", "googleapis.com", "x.ai", "mistral.ai")
 
 _API_NAME_RE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,160}$")
 _ENV_VAR_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -273,9 +268,6 @@ def _custom_provider_ready(pcfg: Mapping[str, object], env: Mapping[str, str]) -
         return isinstance(ak := pcfg.get("api_key"), str) and bool(ak.strip())
     return bool(pcfg.get("base_url"))
 
-def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
-    return bool(host) and any(host == s or host.endswith(f".{s}") for s in suffixes)
-
 def _classify_custom(pcfg: Mapping[str, object]) -> str:
     auth = pcfg.get("auth")
     kind = str(auth.get("kind") or "").lower() if isinstance(auth, Mapping) else ""
@@ -295,7 +287,7 @@ def _classify_custom(pcfg: Mapping[str, object]) -> str:
         or "token-plan" in low
     ):
         return "plan"
-    return "api$" if _host_matches(host, HIGH_COST_CUSTOM_HOSTS) else "api"
+    return "api"
 
 def _codex_cred_usable(path: Path) -> bool:
     try:
@@ -319,7 +311,7 @@ def _codex_cred_usable(path: Path) -> bool:
     return True
 
 def _classify_builtin(pid: str) -> str:
-    return "plan" if pid in PLAN_PROVIDERS else ("api$" if pid in HIGH_COST_API_PROVIDERS else "api")
+    return "plan" if pid in PLAN_PROVIDERS else "api"
 
 def detect_provider_info(env: Mapping[str, str], ohome: Path) -> tuple[dict[str, str], dict[str, str]]:
     auth = {pid: _classify_builtin(pid) for pid, keys in PROVIDER_ENV.items() if any(env.get(k) for k in keys)}
@@ -611,7 +603,6 @@ def build_card_data(
         notes.append(f"Unverified providers: {', '.join(unverified)} (press a for auth)")
     if (sec := sec_env or secrets_env_path()).exists() and (sec.stat().st_mode & 0o077) != 0:
         notes.append(f"{sec} mode {sec.stat().st_mode & 0o777:04o} (expected 0600)")
-    paid = not solo and any(r.get("auth") == "api$" for r in roles_all)
     has_ws = (cwd / "AGENTS.md").is_file() or (cwd / ".agents" / "skills").is_dir() or (cwd / ".octet").is_dir()
     return {
         "solo": solo, "preset": selected, "presets": mp["names"], "global_default": mp["global_default"],
@@ -619,7 +610,7 @@ def build_card_data(
         "cross_family": cross_ok, "review_note": review_note, "strata": strata_lines, "exts": exts,
         "trust": trust, "has_ws_files": has_ws, "mcp": mcp, "voice": voice, "cwd": cwd,
         "status": "blocked" if blockers else ("attention" if notes else "ready"),
-        "blockers": blockers, "notes": notes, "notices": ["Note: uses pay-per-token API (api$)"] if paid else [],
+        "blockers": blockers, "notes": notes, "notices": [],
     }
 
 def build_lineup_payload(card: dict) -> dict:
@@ -1006,7 +997,7 @@ def _run_tui(cdir: Path, cwd: Path, env: Mapping[str, str], ohome: Path, sec_env
             unready = sorted({r["provider"] for r in res if not r["ready"] and r["provider"] != "-"})
             rows = [(r["role"], r["model"] + (f" (+{r['fallbacks']})" if r["fallbacks"] else ""), r["reasoning"],
                      f"{core.fmt_provider(r)} {'✓' if r['ready'] else '!'}" if r["provider"] != "-" else "-") for r in res]
-            return rows, cok, rnote, unready, any(r["auth"] == "api$" for r in res)
+            return rows, cok, rnote, unready
 
         def _edit(k: str, idx: int, role: str) -> bool:
             cfg, cr = box["pcfg"], box["res"][idx]

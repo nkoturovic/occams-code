@@ -238,7 +238,7 @@ except ValueError as exc:
 PY
 ok "Team/Solo launch args, CLI edge fixes, blockers fail-fast, 4 KiB guard, and zero config mutation"
 
-# 5. Provider auth/billing tags (openrouter-oauth -> api$), metadata SSRF guard, avoid_families, muse-* / o1-o4 families
+# 5. Provider four billing tags (sub/plan/local/api; openrouter-oauth -> api), metadata SSRF guard, avoid_families, muse-* / o1-o4 families
 python3 -B - "$REPO_DIR/bin/oct" "$TMP" <<'PY'
 import base64, importlib.machinery, importlib.util, json, os, sys
 from pathlib import Path
@@ -308,9 +308,10 @@ env_all = {
 }
 auth = oct_m.detect_provider_auth(env_all, ohome)
 assert set(auth) == oct_m.detect_ready_providers(env_all, ohome)
+assert set(auth.values()) <= {"sub", "plan", "local", "api"}, auth
 for pid in ("codex", "kimi-coding-subscription", "meta-subscription", "github-copilot", "grok"):
     assert auth.get(pid) == "sub", (pid, auth.get(pid))
-assert auth.get("openrouter-oauth") == "api$", f"openrouter-oauth must be api$, got {auth.get('openrouter-oauth')}"
+assert auth.get("openrouter-oauth") == "api", f"openrouter-oauth must be api, got {auth.get('openrouter-oauth')}"
 for pid in ("qwen-token-plan", "qwen-token-plan-individual", "kimi-coding", "custom/zai", "custom/kimi-plan", "custom/ali-plan", "custom/cplan"):
     assert auth.get(pid) == "plan", (pid, auth.get(pid))
 for pid in ("custom/local-box", "custom/lan-box", "custom/tail-box"):
@@ -319,13 +320,13 @@ assert auth.get("custom/meta-ip") != "local", f"metadata IP must not be local: {
 for pid in ("deepseek", "meta", "groq", "huggingface", "custom/zai-api", "custom/kimi-api", "custom/ali-maas", "custom/notcod", "custom/env-ok", "custom/lit-ok"):
     assert auth.get(pid) == "api", (pid, auth.get(pid))
 for pid in ("anthropic", "openai", "openrouter", "gemini", "xai", "mistral"):
-    assert auth.get(pid) == "api$", (pid, auth.get(pid))
+    assert auth.get(pid) == "api", (pid, auth.get(pid))
 assert "custom/env-miss" not in auth and "custom/lit-empty" not in auth and "custom/leg-empty" not in auth, auth
 
-# Anthropic auth/oauth tokens must NOT be tagged "sub" (must be api$)
+# Anthropic auth/oauth tokens must NOT be tagged "sub" (must be api)
 for tok_var in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"):
     auth_anth = oct_m.detect_provider_auth({tok_var: "tok-val"}, tmp / "empty-ohome")
-    assert auth_anth.get("anthropic") == "api$", (tok_var, auth_anth)
+    assert auth_anth.get("anthropic") == "api", (tok_var, auth_anth)
 
 cdir = Path(os.environ["OCT_CONFIG_DIR"])
 # Dynamic avoid_families test: Kimi + Meta + DeepSeek in starter frontier -> lead=kimi, impl=deepseek, reviewer skips kimi[0] and picks meta[2]!
@@ -350,15 +351,15 @@ rev = next(r for r in card_codex["team"] if r["role"] == "reviewer")
 assert rev["octet_model"] == "codex/gpt-6.3-astra" and rev["fallback_index"] == 5 and rev["ready"] is True, rev
 assert card_codex["cross_family"] is False and "Same-family" in card_codex["review_note"]
 
-# api-max with OpenRouter + DeepSeek: shows openrouter (api$) + non-blocking notice while status == "ready"
+# api-max with OpenRouter + DeepSeek: shows openrouter (api) with zero api$ / pay-per-token notice while status == "ready"
 card_api = oct_m.build_card_data(cdir, tmp, {"OPENROUTER_API_KEY": "or-secret", "DEEPSEEK_API_KEY": "d-secret"}, ohome_codex, preset="api-max")
 api_txt = "\n".join(oct_m.render_lineup_lines(card_api))
 assert card_api["status"] == "ready" and card_api["cross_family"] is True, card_api
-assert "openrouter (api$)" in api_txt and "Note: uses pay-per-token API (api$)" in api_txt
+assert "openrouter (api)" in api_txt and "api$" not in api_txt and "pay-per-token" not in api_txt
 for sec in ("secret-val", "never-read", "or-secret", "d-secret"):
     assert sec not in api_txt and sec not in json.dumps(oct_m.build_lineup_payload(card_api))
 PY
-ok "auth/billing tags (openrouter-oauth=api$), metadata guard, dynamic avoid_families, and family fixes"
+ok "four billing tags (sub/plan/local/api, openrouter-oauth=api), metadata guard, avoid_families, and family fixes"
 
 # 6. Project .octet/occams-presets.jsonc discovery (skipping $HOME/.octet)
 python3 -B - "$REPO_DIR/bin/oct" "$TMP" <<'PY'
@@ -558,7 +559,7 @@ payload = {
         "explorer":    {"provider": "deepseek", "auth": "api", "model": "deepseek/deepseek-flash", "reasoning": "default", "profile": "explore", "tools": ["read", "bash"], "fallbacks": 1, "ready": True},
         "analyst":     {"provider": "-", "auth": "", "model": "-", "reasoning": "default", "profile": "research", "tools": ["read", "bash"], "fallbacks": 0, "ready": False},
         "implementer": {"provider": "custom/local-gpu-local", "auth": "local", "model": "custom/local-gpu-local/qwen3.8-flash-next", "reasoning": "budget=2048", "profile": "test-analysis", "tools": ["read", "edit", "write", "bash"], "fallbacks": 1, "ready": True},
-        "reviewer":    {"provider": "openrouter", "auth": "api$", "model": "openrouter/google/gemini-4-neon", "reasoning": "high", "profile": "review", "tools": ["read", "bash"], "fallbacks": 1, "ready": False},
+        "reviewer":    {"provider": "openrouter", "auth": "api", "model": "openrouter/google/gemini-4-neon", "reasoning": "high", "profile": "review", "tools": ["read", "bash"], "fallbacks": 1, "ready": False},
     },
     "cross_family": False, "review_note": "Same-family review (demo)",
 }
@@ -569,8 +570,8 @@ assert "`openrouter` (!)" in content and "subagent_models" in content, content
 assert "same-family (reduced independence)" in content, content
 assert "Local Strata serves 1 slot at a time" in content, content
 assert "disjoint file ownership" in content and "test-analysis" in content, content
-assert "custom/local-gpu-local (local)" in cmd["text"] and "openrouter (api$) !" in cmd["text"], cmd["text"]
-assert "Note: uses pay-per-token API (api$)" in cmd["text"], cmd["text"]
+assert "custom/local-gpu-local (local)" in cmd["text"] and "openrouter (api) !" in cmd["text"], cmd["text"]
+assert "api$" not in cmd["text"] and "pay-per-token" not in cmd["text"], cmd["text"]
 
 # Case B: Solo mode & invalid JSON
 ctx_solo, cmd_solo = rpc_session([{"name": "occams-lineup-json", "value": json.dumps({"preset": "x", "mode": "solo"})}])

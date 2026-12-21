@@ -587,8 +587,7 @@ class Picker:
         keys = [("Enter", "select"), ("Tab", "ready/all"), ("←→", self.variant_label), ("/", "filter"), *opt_k, ("Esc", "back")]
 
         def _row_attr(rid: int, _sel: bool) -> int:
-            it = self.visible[rid]
-            return A_DIM if not it.get("ready") else (frame.color("warn") if it.get("badge") == "api$" else 0)
+            return A_DIM if not self.visible[rid].get("ready") else 0
 
         while True:
             badge = f"{'Ready only' if self.ready_only else 'All models'} ({len(self.visible)})"
@@ -828,7 +827,7 @@ def crud_list(
 def edit_lineup(
     frame: Frame, title_prefix: str, preset_name: str, scope: str, path: object,
     roles: Sequence[str], var_label: str, env: Mapping[str, str], *,
-    render_fn: Callable[[], tuple[Sequence[Sequence[str]], bool, str, Sequence[str], bool]],
+    render_fn: Callable[[], tuple[Sequence[Sequence[str]], bool, str, Sequence[str]]],
     on_edit: Callable[[str, int, str], bool],
     validate_name: Callable[[str, str], str | None],
     save_fn: Callable[[str, str | None], str | None],
@@ -842,7 +841,7 @@ def edit_lineup(
     keys = [("Enter", "model"), ("f", "fallbacks"), ("←→", var_label), ("^S", "save"),
             ("n", "clone"), ("r", "rename"), ("x", "delete"), ("^G", "editor"), ("Esc", "back")]
     while True:
-        rows, cok, rnote, unready, paid = render_fn()
+        rows, cok, rnote, unready = render_fn()
         lst = List(rows, header=header, index=idx)
         badge = f"[{scope}]" + (" *modified" if dirty else "")
         w, h = frame.chrome(f"{title_prefix} · Edit {cur_name}", badge, frame.color("warn") if dirty else 0, keys, message=msg)
@@ -852,7 +851,6 @@ def edit_lineup(
             notes_out = [
                 *([(f"{'✓' if cok else '!'} Review: {rnote}", frame.color("ok" if cok else "warn"))] if rnote else []),
                 *([(f"! Missing auth: {', '.join(unready)}", frame.color("warn"))] if unready else []),
-                *([("Note: uses pay-per-token API (api$)", frame.color("warn"))] if paid else []),
             ]
             for i, (txt, attr) in enumerate(notes_out):
                 if lh + 1 + i < h:

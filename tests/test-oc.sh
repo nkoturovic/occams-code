@@ -67,7 +67,8 @@ grep -Eq '^\* frontier.*! \(\+5\).*cross$' <<<"$out" || fail "oc presets missing
 grep -Eq '^\* frontier.*cross$' <<<"$out" || fail "frontier should show cross review: $out"
 grep -Eq '^  deepseek.*same!$' <<<"$out" || fail "deepseek should show same! review: $out"
 out_env="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" OPENAI_API_KEY=sk-test DEEPSEEK_API_KEY=sk-ds oc presets)"
-grep -Eq '^\* frontier.*openai/gpt-6\.3-astra#high \(api\$\) \(\+5\).*deepseek/deepseek-flash#high \(api\) \(\+3\).*cross$' <<<"$out_env" || fail "oc presets did not resolve ready fallback with billing tags: $out_env"
+grep -Eq '^\* frontier.*openai/gpt-6\.3-astra#high \(api\) \(\+5\).*deepseek/deepseek-flash#high \(api\) \(\+3\).*cross$' <<<"$out_env" || fail "oc presets did not resolve ready fallback with billing tags: $out_env"
+! grep -Fq 'api$' <<<"$out_env" || fail "oc presets should never emit api$: $out_env"
 ok "oc --help, --version (2.2.0), and 5 starter presets (with billing tags, ! mark, REVIEW)"
 
 # 3. oc use <valid> preserves comments/nested keys; <invalid> fails without modifying
@@ -274,10 +275,10 @@ assert card_ready["status"] == "ready", f"unexpected card: {card_ready}"
 assert card_ready["team"][0]["provider"] == "deepseek" and card_ready["team"][0]["variant"] == "high" and card_ready["team"][0]["fallback_index"] == 2, card_ready["team"][0]
 text = "\n".join(oc.render_lineup_lines(card_ready))
 assert "Mode     Team (oh-my-opencode-slim)" in text
-assert "Lead     gpt-6.3-astra · high · openai (api$) (+5) · ✓" in text, text
+assert "Lead     gpt-6.3-astra · high · openai (api) (+5) · ✓" in text, text
 assert "deepseek (api) ✓" in text, text
 assert "Review   ✓ Cross-family (deepseek vs openai)" in text, text
-assert "Note: uses pay-per-token API (api$)" in text, text
+assert "api$" not in text and "pay-per-token" not in text, text
 assert "Council  gpt (gpt-6.3-astra) · qwen (qwen4-max) · deepseek (flash)" in text, text
 assert f"Folder   {tmp}" in text
 
@@ -288,7 +289,7 @@ assert "Lead     qwen4-max · xhigh · alibaba-token-plan (plan) (+1) · ✓" in
 assert "zai-coding-plan (plan) ✓" in plans_text, plans_text
 assert "glm-5.3-flash (+3)" in plans_text, plans_text
 assert "Review   ✓ Cross-family (zai vs qwen/deepseek)" in plans_text, plans_text
-assert "Note: uses pay-per-token API (api$)" not in plans_text, plans_text
+assert "api$" not in plans_text, plans_text
 card_plans_meta = oc.build_card_data(cdir, tmp, {"META_API_KEY": "k"}, ddir, preset="plans")
 assert card_plans_meta["team"][3]["provider"] == "meta" and card_plans_meta["team"][3]["ready"] is True, card_plans_meta["team"][3]
 
@@ -431,7 +432,7 @@ assert lvl == "warn" and "exited 1" in msg and "socket failed" in msg
 PY
 ok "doctor service status detects active daemon URLs and non-zero errors"
 
-# 17. detect_provider_auth() billing badges ((sub)/(plan)/(local)/(api)/(api$)) + kimi-code-plan-* + api$ notice
+# 17. detect_provider_auth() four billing tags ((sub)/(plan)/(local)/(api)) + OpenRouter OAuth -> api + dual OpenAI notice
 python3 -B - "$REPO_DIR/bin/oc" "$TMP" <<'PY'
 import importlib.machinery, importlib.util, json, os, sqlite3, sys
 from pathlib import Path
@@ -464,7 +465,7 @@ conn.execute("CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT,
 conn.executemany("INSERT INTO credential VALUES (?, ?, ?, ?)", [
     ("c1", "openai", "OAuth", "never-read"),
     ("c2", "anthropic", "API key", "never-read"),
-    ("c3", "openrouter", "API key", "never-read"),
+    ("c3", "openrouter", "OAuth", "never-read"),
     ("c4", "alibaba-token-plan", "API key", "never-read"),
     ("c5", "zai-coding-plan", "API key", "never-read"),
     ("c6", "kimi-for-coding", "API key", "never-read"),
@@ -479,11 +480,12 @@ conn.commit(); conn.close()
 os.chmod(ddir_sub / "opencode.db", 0o600)
 
 auth = oc.detect_provider_auth({"GROQ_API_KEY": "k", "HF_TOKEN": "k", "XAI_API_KEY": "k", "MISTRAL_API_KEY": "k", "GOOGLE_API_KEY": "k"}, cdir, ddir_sub)
+assert set(auth.values()) <= {"sub", "plan", "local", "api"}, auth
 assert auth["openai"] == "sub", auth
 assert auth["google-ai-plan"] == "sub", auth
 assert auth["codex"] == "sub", auth
-assert auth["anthropic"] == "api$" and auth["openrouter"] == "api$" and auth["google"] == "api$"
-assert auth["xai"] == "api$" and auth["mistral"] == "api$"
+assert auth["anthropic"] == "api" and auth["openrouter"] == "api" and auth["google"] == "api"
+assert auth["xai"] == "api" and auth["mistral"] == "api"
 assert auth["alibaba-token-plan"] == "plan" and auth["zai-coding-plan"] == "plan"
 assert auth["kimi-for-coding"] == "plan" and auth["kimi-code-plan-global"] == "plan" and auth["kimi-code-plan-cn"] == "plan"
 assert auth["deepseek"] == "api" and auth["meta"] == "api" and auth["groq"] == "api" and auth["huggingface"] == "api"
@@ -492,10 +494,10 @@ assert "unready-local" not in auth and "override-only" not in auth
 
 ddir_aj = tmp / "auth-json-only"
 ddir_aj.mkdir()
-(ddir_aj / "auth.json").write_text(json.dumps({"openai": {"type": "oauth"}, "anthropic": {"type": "api"}, "kimi-code-plan-global": {"type": "api"}}), encoding="utf-8")
+(ddir_aj / "auth.json").write_text(json.dumps({"openai": {"type": "oauth"}, "openrouter": {"type": "oauth"}, "anthropic": {"type": "api"}, "kimi-code-plan-global": {"type": "api"}}), encoding="utf-8")
 os.chmod(ddir_aj / "auth.json", 0o600)
 auth_aj = oc.detect_provider_auth({}, cdir, ddir_aj)
-assert auth_aj["openai"] == "sub" and auth_aj["anthropic"] == "api$" and auth_aj["kimi-code-plan-global"] == "plan"
+assert auth_aj["openai"] == "sub" and auth_aj["openrouter"] == "api" and auth_aj["anthropic"] == "api" and auth_aj["kimi-code-plan-global"] == "plan"
 
 card_sub = oc.build_card_data(cdir, tmp, {}, ddir_sub, preset="frontier")
 assert card_sub["status"] == "ready", card_sub
@@ -503,7 +505,7 @@ txt_sub = "\n".join(oc.render_lineup_lines(card_sub))
 assert "Lead     gpt-6.3-astra · high · openai (sub) (+5) · ✓" in txt_sub, txt_sub
 assert "openai (sub) ✓" in txt_sub and "zai-coding-plan (plan) ✓" in txt_sub and "deepseek (api) ✓" in txt_sub
 assert "Review   ✓ Cross-family (zai vs openai)" in txt_sub, txt_sub
-assert "Note: uses pay-per-token API (api$)" not in txt_sub
+assert "api$" not in txt_sub and "pay-per-token" not in txt_sub
 assert "OPENAI_API_KEY also set alongside openai OAuth" not in txt_sub
 
 # Dual openai OAuth (sub) + OPENAI_API_KEY env var -> non-blocking Launch Card notice!
@@ -515,12 +517,12 @@ card_dual_solo = oc.build_card_data(cdir, tmp, {"OPENAI_API_KEY": "sk-env"}, ddi
 assert card_dual_solo["status"] == "ready", card_dual_solo
 assert "Note: OPENAI_API_KEY also set alongside openai OAuth" in "\n".join(oc.render_lineup_lines(card_dual_solo))
 
-card_paid = oc.build_card_data(cdir, tmp, {}, ddir_sub, preset="api-max")
-txt_paid = "\n".join(oc.render_lineup_lines(card_paid))
-assert "Lead     claude-opus-5-5 · high · anthropic (api$) (+2) · ✓" in txt_paid, txt_paid
-assert "Note: uses pay-per-token API (api$)" in txt_paid
+card_api = oc.build_card_data(cdir, tmp, {}, ddir_sub, preset="api-max")
+txt_api = "\n".join(oc.render_lineup_lines(card_api))
+assert "Lead     claude-opus-5-5 · high · anthropic (api) (+2) · ✓" in txt_api, txt_api
+assert "api$" not in txt_api and "pay-per-token" not in txt_api
 PY
-ok "detect_provider_auth() badges ((sub)/(plan)/(local)/(api)/(api$)) + kimi-code-plan-*"
+ok "detect_provider_auth() four billing tags ((sub)/(plan)/(local)/(api)) + OpenRouter OAuth -> api"
 
 # 18. lib/core.py comprehensive unit tests (JSONC splicer, atomic_write, aliases, model_family, SSRF, probe_strata)
 python3 -B - "$REPO_DIR/lib" "$TMP" <<'PY'
@@ -828,7 +830,7 @@ assert lst.handle("/") and lst.handle("Esc") and len(lst.matches) == 2
 # Picker Tab toggle, Left/Right variant cycle, Enter select, variant_label parameterization
 items = [
     {"id": "openai/gpt-6.3-astra", "provider": "openai", "badge": "sub", "ready": True, "detail": ""},
-    {"id": "anthropic/claude-opus-5-5", "provider": "anthropic", "badge": "api$", "ready": False, "detail": ""},
+    {"id": "anthropic/claude-opus-5-5", "provider": "anthropic", "badge": "api", "ready": False, "detail": ""},
 ]
 pk_win = FakeWin(24, 80, [9, ord("j"), curses.KEY_RIGHT, curses.KEY_RIGHT, 10])  # Tab -> All, j -> anthropic, Right*2 -> medium, Enter
 pk_f = tui.Frame(pk_win, no_color=True)
@@ -864,7 +866,7 @@ fm_f = tui.Frame(fm_win, no_color=True)
 res = tui.Form(fields).run(fm_f, "Test Form")
 assert res is not None and res["f0"] == "ok" and res["vis"] == "yes", res
 
-# edit_lineup: ^S save visible at 56x14 and 80x24 + all 3 notes fit at 56x14 without clipping
+# edit_lineup: ^S save visible at 56x14 and 80x24 + both notes fit at 56x14 without clipping
 roles_5 = ("orchestrator", "oracle", "fixer", "designer", "explorer")
 rows_5 = [(r, "m", "high", "p ✓") for r in roles_5]
 for rows_sz, cols_sz in ((14, 56), (24, 80)):
@@ -872,13 +874,13 @@ for rows_sz, cols_sz in ((14, 56), (24, 80)):
     ef = tui.Frame(ew, no_color=True)
     tui.edit_lineup(
         ef, "oc 2.2.0", "frontier", "global", "slim.jsonc", roles_5, "variant", {},
-        render_fn=lambda: (rows_5, False, "Same-family review: deepseek matches lead", ["openai"], True),
+        render_fn=lambda: (rows_5, False, "Same-family review: deepseek matches lead", ["openai"]),
         on_edit=lambda *_: False, validate_name=lambda *_: None, save_fn=lambda *_: None,
         can_delete=lambda: True, on_delete=lambda n: n, on_reload=lambda _: False,
     )
     et = ew.text()
     assert "^S" in et and "save" in et, f"^S save clipped at {cols_sz}x{rows_sz}: {et!r}"
-    assert "Review:" in et and "Missing auth: openai" in et and "Note: uses pay-per-token API (api$)" in et, f"notes clipped at {cols_sz}x{rows_sz}: {et!r}"
+    assert "Review:" in et and "Missing auth: openai" in et and "api$" not in et, f"notes clipped at {cols_sz}x{rows_sz}: {et!r}"
 PY
 ok "lib/tui.py fake-Window suite (cells, UTF-8, ESC drain, 60x16, <56x14, LC_ALL=C, Picker, List, Form, edit_lineup 56x14)"
 
