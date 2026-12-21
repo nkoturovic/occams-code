@@ -4,6 +4,7 @@
   "instructions": ["~/.agents/AGENTS.md"],
   // oh-my-opencode-slim registers agents, hides builtin explore/general, and attaches context7 + gh_grep MCPs.
   "plugins": ["oh-my-opencode-slim@3.0.9"],
+  "default_agent": "orchestrator",
   "websearch": {
     "provider": "exa"
   },

@@ -9,6 +9,7 @@ mcp-oauth.json
 local.*.jsonc
 
 # Runtime and tool artifacts
+service.json
 node_modules/
 bun.lock
 package-lock.json

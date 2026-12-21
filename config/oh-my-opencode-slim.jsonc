@@ -4,6 +4,7 @@
 
   // Native OpenCode v2 async subagents; disable unused optional subsystems.
   "backgroundJobs": { "mode": "native" },
+  "freshForIndependentWork": true,
   "fallback": { "enabled": true, "maxRetries": 3 },
   "interview": { "enabled": false },
   "marketplace": { "enabled": false },
