@@ -48,10 +48,10 @@
     },
     // Explicit opt-in frontier APIs (api).
     "api-max": {
-      "orchestrator": { "model": [{ "id": "anthropic/claude-opus-5-5", "variant": "high" }, { "id": "openrouter/~anthropic/claude-opus-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
+      "orchestrator": { "model": [{ "id": "anthropic/claude-opus-5-6", "variant": "high" }, { "id": "openrouter/~anthropic/claude-opus-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
       "oracle":       { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "xhigh" }, { "id": "openrouter/~openai/gpt-astra-latest", "variant": "xhigh" }, { "id": "openrouter/~google/gemini-neon-latest", "variant": "high" }] },
-      "fixer":        { "model": [{ "id": "anthropic/claude-sonnet-5-5", "variant": "high" }, { "id": "openrouter/~anthropic/claude-sonnet-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
-      "designer":     { "model": [{ "id": "openrouter/~google/gemini-neon-latest", "variant": "high" }, { "id": "anthropic/claude-sonnet-5-5", "variant": "high" }] },
+      "fixer":        { "model": [{ "id": "anthropic/claude-sonnet-5-6", "variant": "high" }, { "id": "openrouter/~anthropic/claude-sonnet-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
+      "designer":     { "model": [{ "id": "openrouter/~google/gemini-neon-latest", "variant": "high" }, { "id": "anthropic/claude-sonnet-5-6", "variant": "high" }] },
       "explorer":     { "model": [{ "id": "deepseek/deepseek-flash", "variant": "low" }, { "id": "openrouter/~deepseek/deepseek-flash-latest", "variant": "low" }, { "id": "meta/muse-ember-1.1", "variant": "low" }] }
     }
   },
@@ -65,7 +65,7 @@
         "deepseek": { "model": "deepseek/deepseek-flash",      "variant": "high" }
       },
       "api": {
-        "claude": { "model": "anthropic/claude-opus-5-5", "variant": "high" },
+        "claude": { "model": "anthropic/claude-opus-5-6", "variant": "high" },
         "gpt":    { "model": "openai/gpt-6.3-astra",      "variant": "xhigh" },
         "gemini": { "model": "openrouter/~google/gemini-neon-latest", "variant": "high" }
       }

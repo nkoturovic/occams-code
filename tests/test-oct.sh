@@ -22,7 +22,7 @@ if sys.argv[1:] == ["--offline", "doctor"]:
 if sys.argv[1:] == ["--offline", "--list-models"]:
     print("PROVIDER\tMODEL\tCONTEXT\tMAX-OUT\tTHINKING\tIMAGES")
     print("custom-provider-3-zai\tcustom/zai/glm-5.4\t1000000\t131072\ttrue\ttrue")
-    print("anthropic\tclaude-opus-5-5\t1000000\t128000\ttrue\ttrue")
+    print("anthropic\tclaude-opus-5-6\t1000000\t128000\ttrue\ttrue")
     print("openrouter\topenrouter/google/gemini-4-neon\t1048576\t943718\ttrue\ttrue")
     print("openrouter\topenrouter/~google/gemini-neon-latest\t1048576\t943718\ttrue\ttrue")
     sys.exit(0)
@@ -495,7 +495,7 @@ proj, nested = tmp / "myproj", tmp / "myproj" / "src" / "app"
   "preset": "proj-team",
   "presets": {
     "proj-team": {
-      "lead":        ["anthropic/claude-opus-5-5:high", "openai/gpt-6.2-sol:high"],
+      "lead":        ["anthropic/claude-opus-5-6:high", "openai/gpt-6.2-sol:high"],
       "explorer":    "deepseek/deepseek-flash:low",
       "analyst":     "openai/gpt-6.3-astra:xhigh",
       "implementer": "openai/gpt-6.2-sol:high",
@@ -1070,7 +1070,7 @@ finally:
 # discover_models filters tilde aliases and normalizes custom/ & built-ins
 disc = oct_m.discover_models(Path(os.environ["OCT_CONFIG_DIR"]), {"OPENROUTER_API_KEY": "k"}, Path.home() / ".octet")
 dids = {it["id"] for it in disc}
-assert "anthropic/claude-opus-5-5" in dids and "custom/zai/glm-5.4" in dids and "openrouter/google/gemini-4-neon" in dids, dids
+assert "anthropic/claude-opus-5-6" in dids and "custom/zai/glm-5.4" in dids and "openrouter/google/gemini-4-neon" in dids, dids
 assert not any("~" in mid for mid in dids), dids
 
 # _is_headless_env

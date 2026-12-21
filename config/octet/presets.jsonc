@@ -36,7 +36,7 @@
 
     // Single-key OpenRouter Pareto-smart lineup using concrete catalog IDs (cross-family, api).
     "openrouter": {
-      "lead":        "openrouter/anthropic/claude-sonnet-5.5:high",
+      "lead":        "openrouter/anthropic/claude-sonnet-5.6:high",
       "explorer":    ["openrouter/deepseek/deepseek-v4.1-flash-1214:low", "openrouter/meta/muse-ember-1.1:low"],
       "analyst":     "openrouter/openai/gpt-6.2-sol:xhigh",
       "implementer": "openrouter/deepseek/deepseek-v4.1-flash-1214:high",
@@ -45,10 +45,10 @@
 
     // Explicit opt-in frontier APIs (api).
     "api-max": {
-      "lead":        ["anthropic/claude-opus-5-5:high", "openrouter/anthropic/claude-opus-5.5:high", "openai/gpt-6.3-astra:high", "openrouter/openai/gpt-6.3-astra:high"],
+      "lead":        ["anthropic/claude-opus-5-6:high", "openrouter/anthropic/claude-opus-5.6:high", "openai/gpt-6.3-astra:high", "openrouter/openai/gpt-6.3-astra:high"],
       "explorer":    ["deepseek/deepseek-flash:low", "openrouter/deepseek/deepseek-v4.1-flash-1214:low", "gemini/gemini-flash-latest:low"],
-      "analyst":     ["openai/gpt-6.3-astra:xhigh", "openrouter/openai/gpt-6.3-astra:xhigh", "anthropic/claude-opus-5-5:high", "openrouter/anthropic/claude-opus-5.5:high"],
-      "implementer": ["anthropic/claude-sonnet-5-5:high", "openrouter/anthropic/claude-sonnet-5.5:high", "openai/gpt-6.2-sol:high", "openrouter/openai/gpt-6.2-sol:high"],
+      "analyst":     ["openai/gpt-6.3-astra:xhigh", "openrouter/openai/gpt-6.3-astra:xhigh", "anthropic/claude-opus-5-6:high", "openrouter/anthropic/claude-opus-5.6:high"],
+      "implementer": ["anthropic/claude-sonnet-5-6:high", "openrouter/anthropic/claude-sonnet-5.6:high", "openai/gpt-6.2-sol:high", "openrouter/openai/gpt-6.2-sol:high"],
       "reviewer":    ["openrouter/google/gemini-4-neon:high", "openrouter/google/gemini-helium:high", "openai/gpt-6.3-astra:high", "openrouter/openai/gpt-6.3-astra:high"]
     }
   }

@@ -25,7 +25,7 @@ if [[ "${1:-}" == "debug" && "${2:-}" == "agents" && "${3:-}" == "--standalone" 
   echo '[{"id":"orchestrator"},{"id":"oracle"},{"id":"explorer"},{"id":"fixer"},{"id":"designer"}]'
 fi
 if [[ "${1:-}" == "models" && "${2:-}" == "--standalone" ]]; then
-  printf 'openai/gpt-6.3-astra\ndeepseek/deepseek-flash\nalibaba-token-plan/qwen4-max\nanthropic/claude-opus-5-5\n'
+  printf 'openai/gpt-6.3-astra\ndeepseek/deepseek-flash\nalibaba-token-plan/qwen4-max\nanthropic/claude-opus-5-6\n'
 fi
 EOF
 chmod +x "$MOCK_BIN/opencode"
@@ -583,7 +583,7 @@ assert "Note: OPENAI_API_KEY also set alongside openai OAuth" in "\n".join(oc.re
 
 card_api = oc.build_card_data(cdir, tmp, {}, ddir_sub, preset="api-max")
 txt_api = "\n".join(oc.render_lineup_lines(card_api))
-assert "Lead     claude-opus-5-5 · high · anthropic (api) (+2) · ✓" in txt_api, txt_api
+assert "Lead     claude-opus-5-6 · high · anthropic (api) (+2) · ✓" in txt_api, txt_api
 assert "api$" not in txt_api and "pay-per-token" not in txt_api
 PY
 ok "detect_provider_auth() four billing tags ((sub)/(plan)/(local)/(api)) + OpenRouter OAuth -> api"
@@ -964,14 +964,14 @@ lst_h1.draw(FakeWin(4, 40), 2, 0, 38, 1)  # would OOB-assert if writing row 3
 # Picker Tab toggle, Left/Right variant cycle, Enter select, variant_label parameterization, Esc clears locked filter
 items = [
     {"id": "openai/gpt-6.3-astra", "provider": "openai", "badge": "sub", "ready": True, "detail": ""},
-    {"id": "anthropic/claude-opus-5-5", "provider": "anthropic", "badge": "api", "ready": False, "detail": ""},
+    {"id": "anthropic/claude-opus-5-6", "provider": "anthropic", "badge": "api", "ready": False, "detail": ""},
 ]
 pk_win = FakeWin(24, 80, [9, ord("j"), curses.KEY_RIGHT, curses.KEY_RIGHT, 10])  # Tab -> All, j -> anthropic, Right*2 -> medium, Enter
 pk_f = tui.Frame(pk_win, no_color=True)
 pk = tui.Picker(items)
 assert pk.ready_only is True and len(pk.visible) == 1
 picked = pk.run(pk_f, "Pick Model")
-assert picked == ("anthropic/claude-opus-5-5", "medium"), picked
+assert picked == ("anthropic/claude-opus-5-6", "medium"), picked
 
 pk_esc_win = FakeWin(24, 80, [ord("/"), ord("z"), 10, 27, -1, 10])  # locked /z -> Esc clears -> Enter picks openai
 assert tui.Picker(items).run(tui.Frame(pk_esc_win, no_color=True), "Pick") == ("openai/gpt-6.3-astra", "")
@@ -1092,10 +1092,10 @@ assert cy_clamp["model"][0]["variant"] == "medium", cy_clamp
 # Fallback variant preservation in _set_role_primary and _cycle_role_variant (plus blank-entry index alignment & 2->1 scalar collapse)
 sp_dict = oc._set_role_primary(
     {"model": ["openai/gpt-6.3-astra", {"id": "meta/muse-spark-1.3", "variant": "low"}, "deepseek/deepseek-flash"], "variant": "high"},
-    "anthropic/claude-opus-5-5", "xhigh",
+    "anthropic/claude-opus-5-6", "xhigh",
 )
 assert oc.parse_candidates(sp_dict) == [
-    ("anthropic", "claude-opus-5-5", "xhigh", "anthropic/claude-opus-5-5"),
+    ("anthropic", "claude-opus-5-6", "xhigh", "anthropic/claude-opus-5-6"),
     ("meta", "muse-spark-1.3", "low", "meta/muse-spark-1.3"),
     ("deepseek", "deepseek-flash", "high", "deepseek/deepseek-flash"),
 ], sp_dict

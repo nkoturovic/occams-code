@@ -91,7 +91,7 @@ Starter configs live in [config/opencode/oh-my-opencode-slim.jsonc](config/openc
 | `plans` | Alibaba + Z.AI (`plan`) + DeepSeek | `qwen4-max` *(+2)* | `glm-5.4` *(+2)* | `deepseek-v4.1-flash` *(+1)* | `qwen3.8-flash` *(+2)* | `glm-5.3-flash` *(+2)* |
 | `deepseek` | DeepSeek API key (`api`) | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` |
 | `openrouter` | OpenRouter API key (`api`) | `~claude-sonnet-latest` | `~gpt-sol-latest` | `~deepseek-flash-latest` | `~gemini-flash-latest` | `~deepseek-flash-latest` *(+1)* |
-| `api-max` | Anthropic + OpenAI + OpenRouter + DeepSeek (`api`) | `claude-opus-5-5` *(+2)* | `gpt-6.3-astra` *(+2)* | `claude-sonnet-5-5` *(+2)* | `~gemini-neon-latest` *(+1)* | `deepseek-flash` *(+2)* |
+| `api-max` | Anthropic + OpenAI + OpenRouter + DeepSeek (`api`) | `claude-opus-5-6` *(+2)* | `gpt-6.3-astra` *(+2)* | `claude-sonnet-5-6` *(+2)* | `~gemini-neon-latest` *(+1)* | `deepseek-flash` *(+2)* |
 
 ### Octet (`oct`)
 
