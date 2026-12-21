@@ -515,7 +515,7 @@ def strata_match(live_model: str, req_model: str) -> bool:
     return bool(live_model and req_model) and (live_model == req_model or live_model.startswith(req_model + "-"))
 
 def strata_short_name(live_model: str) -> str:
-    return live_model.split("-unsloth-")[0].split("-1017-")[0]
+    return re.split(r"-(?:\d{4}|unsloth|ista)(?:-|$)", live_model, maxsplit=1)[0]
 
 def eval_strata(roles: list[dict], custom_urls: Mapping[str, str]) -> tuple[list[str], list[str]]:
     strata_lines, notes, by_prov = [], [], {}
@@ -543,6 +543,8 @@ def eval_strata(roles: list[dict], custom_urls: Mapping[str, str]) -> tuple[list
         ctx = f" ({mp // 1024}K)" if mp >= 1024 else ""
         strata_lines.append(f"{host} · {ls} · {'busy' if inf > 0 else 'idle'} {inf}/{srv}{ctx}")
         for r in rlist:
+            if srv > 0:
+                r["strata_slots"] = srv
             if not strata_match(lf, r["model"]):
                 msg = f"{host} serves {ls} (not {r['model']})"
                 if msg not in notes:

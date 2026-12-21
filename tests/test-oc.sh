@@ -719,6 +719,14 @@ try:
     assert core.strata_match(st_idle["model"], "deepseek-v4.1-flash") is False
     assert core.strata_short_name(st_idle["model"]) == "qwen3.8-flash-next"
     assert core.strata_short_name("deepseek-v4.1-flash-1017-q6") == "deepseek-v4.1-flash"
+    assert core.strata_short_name("deepseek-v4.1-flash-1214-ista-q4_k_xl") == "deepseek-v4.1-flash"
+    assert core.strata_short_name("qwen3.8-flash-ista-q6_k") == "qwen3.8-flash"
+    payload["concurrency"]["serving"] = 3
+    core._STRATA_CACHE.clear()
+    probe_roles = [{"role": "orchestrator", "provider": "local-gpu-local", "model": "qwen3.8-flash-next"}]
+    sl_m, sn_m = core.eval_strata(probe_roles, {"local-gpu-local": f"http://127.0.0.1:{port}/v1"})
+    assert probe_roles[0].get("strata_slots") == 3 and "idle 0/3" in sl_m[0] and not sn_m, (probe_roles, sl_m, sn_m)
+    payload["concurrency"]["serving"] = 1
     payload["activity"]["in_flight"] = 1
     st_busy = core.probe_strata(f"http://127.0.0.1:{port}/v1", ttl=0.0)
     assert st_busy and st_busy["activity"]["in_flight"] == 1

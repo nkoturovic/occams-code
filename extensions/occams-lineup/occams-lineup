@@ -132,7 +132,14 @@ def render_context(lineup: Mapping[str, Any]) -> str:
     if not lineup.get("cross_family", True):
         lines.append("- **Same-family warning:** Active reviewer shares a family with lead/implementer; pick an alternate ready family via `subagent_models` or explicitly label the review `same-family (reduced independence)`.")
     if str(lead.get("auth") or "").strip() == "local" or any(r["auth"] == "local" for r in roles):
-        lines.append("- **Local concurrency:** Local Strata serves 1 slot at a time: max 1 concurrent local worker; never fan out parallel local implementers.")
+        raw_slots = lineup.get("local_slots")
+        local_slots = raw_slots if isinstance(raw_slots, int) and not isinstance(raw_slots, bool) else 0
+        if local_slots > 1:
+            lines.append(
+                f"- **Local concurrency:** Local Strata serves {local_slots} slots: keep at most {local_slots} local calls in flight (lead included); assign strictly disjoint files to any parallel local implementers."
+            )
+        else:
+            lines.append("- **Local concurrency:** Local Strata serves 1 slot at a time: max 1 concurrent local worker; never fan out parallel local implementers.")
     return "\n".join(lines)
 
 def render_command(lineup: Mapping[str, Any] | None) -> str:

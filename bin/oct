@@ -627,7 +627,11 @@ def build_lineup_payload(card: dict) -> dict:
             "model": raw_model, "reasoning": _sanitize_subagent_reasoning(str(r.get("reasoning") or "")),
             "profile": r["profile"], "tools": list(r["tools"]), "fallbacks": r["fallbacks"], "ready": r["ready"],
         }
-    return {
+    slots_list = [
+        s for r in (lead, *card["team"])
+        if isinstance(r, Mapping) and isinstance(s := r.get("strata_slots"), int) and not isinstance(s, bool) and s > 0
+    ]
+    payload: dict = {
         "preset": card["preset"], "mode": "solo" if card["solo"] else "team",
         "lead": {
             "provider": "inherit" if lead_prov in ("", "-") else lead_prov, "auth": lead.get("auth", ""),
@@ -637,6 +641,9 @@ def build_lineup_payload(card: dict) -> dict:
         },
         "roles": roles_out, "cross_family": card["cross_family"], "review_note": card["review_note"],
     }
+    if slots_list:
+        payload["local_slots"] = min(slots_list)
+    return payload
 
 def encode_lineup_payload(card: dict) -> str:
     payload = build_lineup_payload(card)
@@ -1239,7 +1246,10 @@ def plan_launch(
         env.pop("OCTET_EXTENSIONS", None)
         args.append("--no-extensions")
     else:
-        card = build_card_data(cdir, cwd, env, ohome, preset=preset, solo=False, trust=trust, mcp=mcp, voice=voice)
+        card = build_card_data(
+            cdir, cwd, env, ohome, preset=preset, solo=False,
+            trust=trust, mcp=mcp, voice=voice, probe_local=True,
+        )
         if preset is not None and preset not in card["presets"]:
             raise ValueError(f"unknown preset '{preset}' (available: {', '.join(card['presets']) or 'none'})")
         if card["blockers"]:

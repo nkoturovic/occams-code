@@ -592,6 +592,14 @@ assert "disjoint file ownership" in content and "test-analysis" in content, cont
 assert "custom/local-gpu-local (local)" in cmd["text"] and "openrouter (api) !" in cmd["text"], cmd["text"]
 assert "api$" not in cmd["text"] and "pay-per-token" not in cmd["text"], cmd["text"]
 
+# Case A2: local_slots == 1 stays serial; local_slots == 3 emits multi-slot contract
+ctx_s1, _ = rpc_session([{"name": "occams-lineup-json", "value": json.dumps({**payload, "local_slots": 1}, separators=(",", ":"))}])
+assert "Local Strata serves 1 slot at a time" in ctx_s1[0]["content"], ctx_s1[0]["content"]
+ctx_s3, _ = rpc_session([{"name": "occams-lineup-json", "value": json.dumps({**payload, "local_slots": 3}, separators=(",", ":"))}])
+c3 = ctx_s3[0]["content"]
+assert "Local Strata serves 3 slots" in c3 and "at most 3 local calls in flight (lead included)" in c3 and "disjoint files" in c3, c3
+assert "1 slot at a time" not in c3, c3
+
 # Case B: Solo mode & invalid JSON
 ctx_solo, cmd_solo = rpc_session([{"name": "occams-lineup-json", "value": json.dumps({"preset": "x", "mode": "solo"})}])
 assert ctx_solo == [] and "solo mode" in cmd_solo["text"]
@@ -763,7 +771,8 @@ for bad_m in (
 assert oct_m._format_role_spec("deepseek/deepseek-flash:high", "high") == "deepseek/deepseek-flash:high"
 assert oct_m._format_role_spec("deepseek/deepseek-flash:high", "low") == "deepseek/deepseek-flash:low"
 
-# Live loopback Strata /v1/status probe test (idle match + mismatch, binary 512K)
+# Live loopback Strata /v1/status probe test (idle match + mismatch, binary 512K, strata_short_name -1214-ista, local_slots in payload & plan_launch)
+assert oct_m.core.strata_short_name("deepseek-v4.1-flash-1214-ista-q4_k_xl") == "deepseek-v4.1-flash"
 state = {"service": "strata", "model": "qwen3.8-flash-next-unsloth-ud-q6_k_xl", "loaded": True,
          "activity": {"in_flight": 0}, "concurrency": {"serving": 1}, "context": {"max_positions": 524288}}
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -777,11 +786,58 @@ t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
 try:
     url = f"http://127.0.0.1:{port}/v1/"
     r_ok = [{"role": "lead", "provider": "custom/local-gpu-local", "model": "qwen3.8-flash-next"}]
+    oct_m.core._STRATA_CACHE.clear()
     sl, sn = oct_m._eval_strata(r_ok, {"custom/local-gpu-local": url})
     assert sl and "local-gpu · qwen3.8-flash-next · idle 0/1 (512K)" in sl[0] and not sn and not r_ok[0].get("strata_warn"), (sl, sn)
+    assert r_ok[0].get("strata_slots") == 1, r_ok[0]
     r_bad = [{"role": "lead", "provider": "custom/local-gpu-local", "model": "deepseek-v4.1-flash"}]
     sl2, sn2 = oct_m._eval_strata(r_bad, {"custom/local-gpu-local": url})
     assert sn2 and "serves qwen3.8-flash-next (not deepseek-v4.1-flash)" in sn2[0] and r_bad[0].get("strata_warn"), (sl2, sn2)
+
+    # Multi-slot Strata (serving=3) -> eval_strata sets strata_slots=3, build_lineup_payload & plan_launch emit local_slots=3
+    state["concurrency"]["serving"] = 3
+    oct_m.core._STRATA_CACHE.clear()
+    loc_ohome = tmp / "loc-slots-octet"
+    (loc_ohome / "credentials").mkdir(parents=True)
+    (loc_ohome / "extensions" / "octet-subagents").mkdir(parents=True)
+    (loc_ohome / "extensions" / "octet-subagents" / "extension.toml").write_text('name = "octet-subagents"\n', encoding="utf-8")
+    (loc_ohome / "credentials" / "custom.json").write_text(json.dumps({
+        "version": 1,
+        "providers": {
+            "local-gpu-local": {
+                "label": "Local GPU", "base_url": url, "auth": {"kind": "none"}, "auto_discover": False,
+                "models": [{"api_name": "qwen3.8-flash-next", "display_name": "Qwen"}],
+            }
+        },
+    }), encoding="utf-8")
+    loc_cdir = tmp / "loc-slots-cfg"
+    loc_cdir.mkdir()
+    (loc_cdir / "presets.jsonc").write_text(json.dumps({
+        "preset": "local",
+        "presets": {
+            "local": {
+                "lead": "custom/local-gpu-local/qwen3.8-flash-next:xhigh",
+                "explorer": "custom/local-gpu-local/qwen3.8-flash-next:low",
+                "analyst": "custom/local-gpu-local/qwen3.8-flash-next:high",
+                "implementer": "custom/local-gpu-local/qwen3.8-flash-next:high",
+                "reviewer": "deepseek/deepseek-flash:high",
+            },
+            "cloud": {
+                "lead": "deepseek/deepseek-flash:high",
+                "explorer": "deepseek/deepseek-flash:low",
+                "analyst": "deepseek/deepseek-flash:high",
+                "implementer": "deepseek/deepseek-flash:high",
+                "reviewer": "deepseek/deepseek-flash:high",
+            },
+        },
+    }), encoding="utf-8")
+    l_args, _ = oct_m.plan_launch(loc_cdir, tmp, {"DEEPSEEK_API_KEY": "k"}, loc_ohome, preset="local")
+    l_raw = l_args[l_args.index("--occams-lineup-json") + 1]
+    assert len(l_raw.encode("utf-8")) <= 4096
+    assert json.loads(l_raw).get("local_slots") == 3, l_raw
+    c_args, _ = oct_m.plan_launch(loc_cdir, tmp, {"DEEPSEEK_API_KEY": "k"}, loc_ohome, preset="cloud")
+    c_lu = json.loads(c_args[c_args.index("--occams-lineup-json") + 1])
+    assert "local_slots" not in c_lu, c_lu
 finally:
     srv.shutdown(); srv.server_close()
 
