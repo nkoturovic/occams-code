@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "providers": {
+    "local-llm": {
+      "label": "Local OpenAI-Compatible Server",
+      "base_url": "http://127.0.0.1:8080/v1/",
+      "auth": { "kind": "none" },
+      "auto_discover": true,
+      "models": [
+        {
+          "api_name": "qwen3.8-flash-next",
+          "display_name": "Qwen 3.8 Flash Next (Local)",
+          "context_window": 131072,
+          "max_output_tokens": 32768,
+          "tools": true,
+          "parallel_tool_calls": true,
+          "vision": true,
+          "reasoning": true
+        }
+      ]
+    },
+    "custom-cloud": {
+      "label": "Custom OpenAI-Compatible Endpoint",
+      "base_url": "https://api.example.com/v1/",
+      "auth": { "kind": "bearer_env", "var": "MY_CUSTOM_API_KEY" },
+      "auto_discover": false,
+      "models": [
+        {
+          "api_name": "my-model",
+          "display_name": "My Custom Model",
+          "context_window": 131072,
+          "max_output_tokens": 16384,
+          "tools": true,
+          "reasoning": true
+        }
+      ]
+    }
+  }
+}

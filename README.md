@@ -1,31 +1,54 @@
 # occams-code
 
-Minimal OpenCode v2 integration layer for [occams-agentic](https://github.com/nkoturovic/occams-agentic). Provides native v2 JSONC configs, curated `oh-my-opencode-slim@3.0.9` presets, wiki & study-notes slash commands (`/remember`, `/wiki`, `/wiki-lint`, `/notes`), and a zero-dependency `oc` (`v2.2.0`) launcher with a native Charmer-grade `curses` Launch Card TUI and interactive lineup & custom-model editors.
+Unified OpenCode v2 (`oc`) and Octet (`oct`) integration layer for [occams-agentic](https://github.com/nkoturovic/occams-agentic). Provides a single shared zero-dependency Python stdlib kernel (`lib/{core,tui}.py`), native Charmer-grade `curses` Launch Card TUIs, interactive lineup and custom-model editors, starter configs for both harnesses, and the bundled `occams-lineup` Octet API `0.4` extension.
+
+Shared slash commands/prompts (`/wiki`, `/remember`, `/wiki-lint`, `/notes`) and `~/.octet/AGENTS.md` are managed by [occams-agentic](https://github.com/nkoturovic/occams-agentic) (`bootstrap.sh --update`).
 
 ## Prerequisites
 
-- [OpenCode](https://opencode.ai) `>= 2.6.0`
-- Python `3.10+`
+- Python `3.10+` (standard library only)
 - [occams-agentic](https://github.com/nkoturovic/occams-agentic) installed (`~/.agents/AGENTS.md`)
-- At least one configured provider via `opencode auth login` (OpenAI OAuth + DeepSeek unlocks `frontier` out of the box)
+- One or both harnesses:
+  - [OpenCode](https://opencode.ai) `>= 2.6.0` (for `oc`)
+  - [Octet](https://octet.skaft.org/) `>= 0.10.0` (for `oct`; install `octet-subagents` for Team mode, optional `octet-mcp` / `octet-voice`)
+- At least one configured provider via `opencode auth login`, `octet --login codex`, env vars (`~/.config/secrets/env`), or custom local endpoints
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/nkoturovic/occams-code.git && cd occams-code
-./install.sh --dry-run                             # preview changes
-./install.sh                                       # symlink repo + copy starter JSONC
-opencode plugin add oh-my-opencode-slim@3.0.9      # warm OpenCode v2 plugin cache
-oc doctor && oc presets
+./install.sh --dry-run                             # preview planned links and starter copies
+./install.sh                                       # auto-detect installed harnesses on PATH
+./install.sh oc                                    # or target OpenCode only (--oc also accepted)
+./install.sh oct                                   # or target Octet only (--oct also accepted)
 ```
 
-Upgrading from `occams-code v1`? Run `./install.sh --migrate-v1` to archive legacy `.json` / lockfiles so OpenCode v2 does not merge stale v1 config underneath `.jsonc`. Use `./install.sh --copy` for a self-contained copy (`bin/oc`, `lib/{core,tui}.py`, `AGENTS.md`, and `commands/`).
+`install.sh` is symlink-only: it symlinks `~/.local/bin/oc -> <repo>/bin/oc`, `~/.local/bin/oct -> <repo>/bin/oct`, and `~/.config/opencode/AGENTS.md -> <repo>/config/opencode/AGENTS.md`. Starter configs (`~/.config/opencode/{opencode,oh-my-opencode-slim}.jsonc`, `~/.config/occams-octet/presets.jsonc`, `~/.octet/config.toml`) are copied only when missing (never clobbering existing user configs; `~/.octet/config.toml` stays a regular file).
 
-## `oc` CLI & Launch Card TUI
+After installing:
 
-Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `curses` **Launch Card** showing the active preset lineup (honoring nearest project `.opencode/oh-my-opencode-slim.json[c]` overrides), ordered fallback resolution to the first ready provider, cross-family review check, provider auth/billing badges (`sub`, `plan`, `local`, `api`, `api$`), live loopback Strata `/v1/status` hints (idle/busy & model-mismatch warnings), Council summary, and working folder. Non-TTY runs, `TERM=dumb`, `OC_NO_TUI=1`, `oc --go` / `oc -q`, and any command with arguments bypass the Launch Card immediately (without importing `curses`).
+```bash
+# OpenCode
+opencode plugin add oh-my-opencode-slim@3.0.9      # warm OpenCode v2 plugin cache
+oc doctor && oc presets
 
-`oc` always launches OpenCode in `--standalone` mode (never mutating configs on launch and never poisoning a background `opencode service` daemon), optionally loads `~/.config/secrets/env` as strict `KEY=VAL` pairs without shell evaluation, and derives canonical bidirectional cross-harness provider env aliases (`GOOGLE_API_KEY` ↔ `GEMINI_API_KEY` → `GOOGLE_GENERATIVE_AI_API_KEY`, `ALIBABA_CODING_PLAN_API_KEY` ↔ `QWEN_CODING_PLAN_API_KEY`, `ALIBABA_TOKEN_PLAN_API_KEY` ↔ `QWEN_TOKEN_PLAN_API_KEY`, `KIMI_PLATFORM_API_KEY` ↔ `MOONSHOT_API_KEY`, `Z_AI_API_KEY` ↔ `ZAI_API_KEY` → `ZHIPU_API_KEY`, `HUGGINGFACE_API_KEY` ↔ `HF_TOKEN`, `META_API_KEY` ↔ `META_MODEL_API_KEY`) without overwriting explicit variables.
+# Octet
+octet extension install octet-subagents            # enable Team mode subagent delegation
+oct doctor && oct presets
+```
+
+Upgrading OpenCode from `occams-code v1`? Run `./install.sh oc --migrate-v1` to archive legacy `.json` / lockfiles so OpenCode v2 does not merge stale v1 config underneath `.jsonc`.
+
+## Shared Capabilities (`lib/{core,tui}.py`)
+
+Both `oc` and `oct` share a single stdlib kernel:
+- **Launch Card TUI**: interactive TTY launch opens the `curses` Launch Card showing resolved fallback models, cross-family review status, auth/billing badges (`sub`, `plan`, `local`, `api`, `api$`), live loopback Strata `/v1/status` hints (loaded model, idle/busy slots, mismatch warnings), and workspace context. Non-TTY runs, `TERM=dumb`, `OC_NO_TUI=1` / `OCT_NO_TUI=1`, `--go` / `-q`, and invocations with arguments bypass the TUI without importing `curses`.
+- **Interactive editors**: `e` edits role lineups/variants/reasoning/fallbacks with comment-preserving JSONC splicing (`Ctrl-S` save, `n` clone, `r` rename, `x` delete, `Ctrl-G` `$EDITOR`); `M` manages custom providers/models (`opencode.jsonc` or `~/.octet/credentials/custom.json`, never storing literal API keys); `a` hands off to native auth login; `s` browses recent sessions; `c` runs inline Doctor checks; `?` opens keybind help.
+- **Safe secrets & aliases**: reads `~/.config/secrets/env` as strict `KEY=VAL` pairs without shell evaluation and derives canonical cross-harness env aliases (`GOOGLE_API_KEY` ↔ `GEMINI_API_KEY` → `GOOGLE_GENERATIVE_AI_API_KEY`, `ALIBABA_CODING_PLAN_API_KEY` ↔ `QWEN_CODING_PLAN_API_KEY`, `ALIBABA_TOKEN_PLAN_API_KEY` ↔ `QWEN_TOKEN_PLAN_API_KEY`, `KIMI_PLATFORM_API_KEY` ↔ `MOONSHOT_API_KEY`, `Z_AI_API_KEY` ↔ `ZAI_API_KEY` → `ZHIPU_API_KEY`, `HUGGINGFACE_API_KEY` ↔ `HF_TOKEN`, `META_API_KEY` ↔ `META_MODEL_API_KEY`) without overwriting explicit variables.
+
+## `oc` — OpenCode v2 Launcher
+
+`oc` always launches OpenCode in `--standalone` mode (never mutating configs on launch and never poisoning a background `opencode service` daemon) and honors nearest project `.opencode/oh-my-opencode-slim.json[c]` overrides.
 
 | Command | Action |
 |---|---|
@@ -38,26 +61,29 @@ Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `cu
 | `oc doctor` | Verify OpenCode v2, JSONC validity, file modes, service status, and loaded agents |
 | `oc init [args]` | Run `~/.agents/scripts/project-init.py` |
 
-### Launch Card Keybinds
+## `oct` — Octet Launcher & `occams-lineup` Extension
 
-| Key | Action |
+`oct` launches Octet via `os.execvpe` without mutating `~/.octet/config.toml`, honors nearest project `.octet/occams-presets.jsonc` overrides (skipping `$HOME/.octet`), resolves fallback chains once at launch by credential readiness (preferring cross-family reviewers), and passes `--extension-dir <repo>/extensions`, `--model`, `--reasoning`, and `--occams-lineup-json` in Team mode (or `--no-extensions` in Solo mode).
+
+| Command | Action |
 |---|---|
-| `Enter` | Exit TUI cleanly and launch `opencode --standalone` with the selected preset (or Solo) |
-| `Tab` / `→` / `l` | Cycle to next preset live (no disk write) |
-| `Shift-Tab` / `←` / `h` | Cycle to previous preset live (no disk write) |
-| `e` | Edit preset lineup: pick models (`opencode models --standalone`), variants (`←`/`→`), fallback chains (`f`), clone (`n`), rename (`r`), delete (`x`), `$EDITOR` (`Ctrl-G`), comment-preserving save (`Ctrl-S`) |
-| `M` | Manage custom providers & models in `opencode.jsonc` (`a` add, `e` edit, `x` delete — merge-preserving, `{env:VAR}` / `{file:...}` / `none` only, never literal keys) |
-| `a` | Run native `opencode auth login --standalone` with clean terminal handoff and immediate badge refresh |
-| `d` | Save the selected preset as the global default in `oh-my-opencode-slim.jsonc` |
-| `m` | Toggle Team (`oh-my-opencode-slim`) ↔ Solo (native OpenCode, Slim off) |
-| `s` | Open recent root sessions (`opencode.db`, read-only) with live `/` filter; `Enter` resumes with `-s <id>` |
-| `c` | Open Doctor checks (`✓` / `!` / `✗`); `r` rechecks, `Esc` returns |
-| `?` | Open keybind help overlay |
-| `q` / `Esc` | Quit without launching OpenCode |
+| `oct` | Open Launch Card TUI on interactive TTY (direct launch if non-TTY) |
+| `oct --go` / `oct -q` | Skip TUI and launch the default preset immediately |
+| `oct -p <preset>` | Launch Team mode with the named preset (pass `-- --print` for Octet print mode) |
+| `oct --solo` | Launch pure native Octet with `--no-extensions` |
+| `oct --trust` / `--safe` | Pass `--workspace-trusted` or `--safe-mode` |
+| `oct --mcp` / `--browser` / `--voice` | Include `octet-mcp` and/or `octet-voice` in `OCTET_EXTENSIONS` |
+| `oct -c` / `oct -r [id]` | Continue latest workspace session or resume session picker / ID |
+| `oct presets` | Print presets, resolved fallback models with billing tags, and cross-family review status |
+| `oct use <preset>` | Atomically switch default `"preset"` in `presets.jsonc` (preserves comments) |
+| `oct doctor` | Check Octet, regular-file `AGENTS.md` sync drift, `config.toml`, `custom.json`, extensions, and `octet --offline doctor` |
+| `oct init [args]` | Run `~/.agents/scripts/project-init.py` |
 
-## Presets & Defaults
+## Starter Presets
 
-`opencode.jsonc` sets `"default_agent": "orchestrator"` (OpenCode falls back cleanly to `build` when running `oc --solo`). `oh-my-opencode-slim@3.0.9` enables `"freshForIndependentWork": true` for native OpenCode v2 async subagents, auto-hides built-in `explore`/`general`, and auto-registers `context7` and `gh_grep` MCPs for `explorer`.
+Starter configs live in [config/opencode/oh-my-opencode-slim.jsonc](config/opencode/oh-my-opencode-slim.jsonc) and [config/octet/presets.jsonc](config/octet/presets.jsonc). Run `oc presets` or `oct presets` to inspect the resolved models, billing badges, and cross-family review status for your active credentials.
+
+### OpenCode (`oc`)
 
 | Preset | Auth Needed | Orchestrator | Oracle | Fixer | Designer | Explorer |
 |---|---|---|---|---|---|---|
@@ -67,38 +93,22 @@ Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `cu
 | `openrouter` | OpenRouter API key (`api$`) | `~claude-sonnet-latest` | `~gpt-sol-latest` | `~deepseek-flash-latest` | `~gemini-flash-latest` | `~deepseek-flash-latest` *(+1)* |
 | `api-max` | Anthropic + OpenAI + OpenRouter + DeepSeek (`api$`) | `claude-opus-5-5` *(+2)* | `gpt-6.3-astra` *(+2)* | `claude-sonnet-5-5` *(+2)* | `~gemini-neon-latest` *(+1)* | `deepseek-flash` *(+2)* |
 
-Switch presets per session inside OpenCode with `/preset <name>`.
+### Octet (`oct`)
 
-## Slash Commands
+| Preset | Billing Tier | Primary Focus | Cross-Family Review |
+|---|---|---|---|
+| `frontier` *(default)* | `sub` → `plan` → `api` | Subscription-first flagship (Codex OAuth → coding plans → DeepSeek) | Yes (dynamic cross-family) |
+| `plans` | `plan` → `api` | Flat-rate coding/token plans (Qwen Token Plan, Kimi Coding) + DeepSeek | Yes |
+| `deepseek` | `api` | Single-key Pareto DeepSeek lineup across all roles | Same-family (flagged `!`) |
+| `openrouter` *(opt-in)* | `api$` | Single-key OpenRouter multi-family lineup | Yes |
+| `api-max` *(opt-in)* | `api$` | Opt-in pay-per-token flagship APIs (Anthropic, OpenAI, OpenRouter) | Yes |
 
-Installed into `~/.config/opencode/commands/`:
+## Custom / Local Providers
 
-- `/remember` — capture session knowledge into persistent wiki
-- `/wiki` — query and maintain `~/.agents/wiki` or project `.agents/wiki`
-- `/wiki-lint` — audit wiki links, stale pages, and structure
-- `/notes` — run the structured `take-notes` audio/video study-notes pipeline
-
-## Custom / Local Provider Example
-
-Add custom OpenAI-compatible servers interactively via `M` inside `oc` or directly in `~/.config/opencode/opencode.jsonc`:
-
-```jsonc
-"providers": {
-  "local-llm": {
-    "name": "Local OpenAI-Compatible Server",
-    "package": "aisdk:@ai-sdk/openai-compatible",
-    "settings": { "baseURL": "http://127.0.0.1:8080/v1", "apiKey": "{file:~/.config/secrets/local-api-key}" },
-    "models": {
-      "my-model": {
-        "modelID": "my-model",
-        "limit": { "context": 131072, "output": 32768 },
-        "capabilities": { "tools": true, "reasoning": { "supported": true }, "input": ["text"], "output": ["text"] }
-      }
-    }
-  }
-}
-```
+- **OpenCode (`oc`)**: press `M` inside `oc` or edit `~/.config/opencode/opencode.jsonc` (`{env:VAR}`, `{file:...}`, or `none` only).
+- **Octet (`oct`)**: press `M` inside `oct` or edit `~/.octet/credentials/custom.json` (mode `0600`, single link, `none` or `bearer_env` only; see [config/octet/custom.json.example](config/octet/custom.json.example)) and reference models as `custom/<provider-id>/<model>[:reasoning]`.
+- Note: `models` in `~/.octet/config.toml` is a comma-separated string (not a TOML array).
 
 ## Rollback
 
-If migrating from v1, restore archived files from `~/.config/opencode/.v1-backup-*` (or your local git tag/bundle) and reinstall your previous OpenCode binary.
+If migrating OpenCode from v1, restore archived files from `~/.config/opencode/.v1-backup-*` (or your local git tag/bundle) and reinstall your previous OpenCode binary.

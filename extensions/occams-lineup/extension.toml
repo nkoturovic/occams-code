@@ -1,0 +1,23 @@
+name = "occams-lineup"
+version = "1.0.0"
+api_version = "0.4"
+requires_octet = ">=0.10.0"
+description = "Injects resolved Occams team lineup and /lineup status into Octet"
+
+[entrypoint]
+command = "occams-lineup"
+
+[capabilities]
+filesystem = "none"
+process = false
+network = false
+
+[contributes]
+commands = ["lineup"]
+context = true
+
+[[contributes.flags]]
+name = "occams-lineup-json"
+type = "string"
+default = ""
+description = "Resolved Occams team lineup JSON passed by the oct launcher"

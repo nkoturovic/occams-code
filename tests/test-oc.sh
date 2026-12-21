@@ -35,19 +35,23 @@ pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { pass=$((pass + 1)); echo "ok $pass - $*"; }
 
-# 1. install.sh --dry-run, install, idempotency, and --migrate-v1
-"$REPO_DIR/install.sh" --dry-run >/dev/null
+# 1. install.sh --dry-run, install (symlink-only), idempotency, --copy rejected, and --migrate-v1
+"$REPO_DIR/install.sh" oc --dry-run >/dev/null
 [[ ! -e "$OPENCODE_CONFIG_DIR/opencode.jsonc" ]] || fail "dry-run wrote config"
-"$REPO_DIR/install.sh" >/dev/null
+"$REPO_DIR/install.sh" oc >/dev/null
 [[ -L "$BIN_DIR/oc" && -x "$BIN_DIR/oc" ]] || fail "BIN_DIR/oc not installed"
-[[ -L "$OPENCODE_CONFIG_DIR/lib/core.py" && -L "$OPENCODE_CONFIG_DIR/lib/tui.py" ]] || fail "lib/*.py not symlinked"
+[[ "$(readlink "$BIN_DIR/oc")" == "$REPO_DIR/bin/oc" ]] || fail "BIN_DIR/oc symlink target wrong: $(readlink "$BIN_DIR/oc")"
+[[ -L "$OPENCODE_CONFIG_DIR/AGENTS.md" && "$(readlink "$OPENCODE_CONFIG_DIR/AGENTS.md")" == "$REPO_DIR/config/opencode/AGENTS.md" ]] || fail "AGENTS.md not linked to config/opencode/AGENTS.md"
+[[ ! -e "$OPENCODE_CONFIG_DIR/commands" ]] || fail "install.sh should not create commands/"
+rc=0; "$REPO_DIR/install.sh" --copy >/dev/null 2>&1 || rc=$?
+[[ "$rc" -eq 2 ]] || fail "install.sh --copy should be rejected with exit 2 (got $rc)"
 echo "// keep-me" >> "$OPENCODE_CONFIG_DIR/opencode.jsonc"
-"$REPO_DIR/install.sh" >/dev/null
+"$REPO_DIR/install.sh" --oc >/dev/null
 grep -q "// keep-me" "$OPENCODE_CONFIG_DIR/opencode.jsonc" || fail "re-install overwrote config"
 echo '{}' > "$OPENCODE_CONFIG_DIR/opencode.json"
-"$REPO_DIR/install.sh" --migrate-v1 >/dev/null
+"$REPO_DIR/install.sh" oc --migrate-v1 >/dev/null
 [[ ! -e "$OPENCODE_CONFIG_DIR/opencode.json" ]] || fail "migrate-v1 left opencode.json"
-ok "install.sh dry-run, idempotency, lib/ links, and --migrate-v1"
+ok "install.sh dry-run, symlink-only layout, idempotency, --copy rejected, and --migrate-v1"
 
 # 2. oc --help, --version, and presets
 oc --help | grep -q "oc presets" || fail "oc --help missing presets"
@@ -166,37 +170,35 @@ grep -Fq '|META2:meta-val|HF:hf-val|ATP:explicit-atp|' "$TRACE" || fail "bad ali
 grep -Fq '|GEM:g-only|GGAI:g-only|ZHIPU:zai-only' "$TRACE" || fail "bad transitive alias trace: $(cat "$TRACE")"
 ok "cross-harness env var alias derivation (incl. transitive GOOGLE_API_KEY)"
 
-# 10. install.sh symlink -> --copy transition (incl. lib/*.py) + end-to-end copied oc execution + --migrate-v1
-COPY_CFG="$TMP/copy-cfg" COPY_BIN="$TMP/copy-bin"
-OPENCODE_CONFIG_DIR="$COPY_CFG" BIN_DIR="$COPY_BIN" "$REPO_DIR/install.sh" >/dev/null
-[[ -L "$COPY_CFG/bin/oc" && -L "$COPY_CFG/lib/core.py" && -L "$COPY_CFG/lib/tui.py" && -L "$COPY_CFG/AGENTS.md" ]] || fail "default install missing symlinks"
-OPENCODE_CONFIG_DIR="$COPY_CFG" BIN_DIR="$COPY_BIN" "$REPO_DIR/install.sh" --copy >/dev/null
-[[ ! -L "$COPY_CFG/bin/oc" && -f "$COPY_CFG/bin/oc" && -x "$COPY_CFG/bin/oc" ]] || fail "--copy bin/oc not regular executable"
-[[ ! -L "$COPY_CFG/lib/core.py" && -f "$COPY_CFG/lib/core.py" ]] || fail "--copy lib/core.py not regular file"
-[[ ! -L "$COPY_CFG/lib/tui.py" && -f "$COPY_CFG/lib/tui.py" ]] || fail "--copy lib/tui.py not regular file"
-[[ ! -L "$COPY_CFG/AGENTS.md" && -f "$COPY_CFG/AGENTS.md" ]] || fail "--copy AGENTS.md not regular file"
-[[ ! -L "$COPY_CFG/commands/wiki.md" && -f "$COPY_CFG/commands/wiki.md" ]] || fail "--copy commands not regular file"
-[[ ! -L "$COPY_CFG/commands/notes.md" && -f "$COPY_CFG/commands/notes.md" ]] || fail "--copy commands/notes.md not regular file"
-OPENCODE_CONFIG_DIR="$COPY_CFG" "$COPY_BIN/oc" --version | grep -q "^oc 2\.2\.0$" || fail "copied oc --version failed"
-OPENCODE_CONFIG_DIR="$COPY_CFG" "$COPY_BIN/oc" presets | grep -q "frontier" || fail "copied oc presets failed"
-OPENCODE_CONFIG_DIR="$COPY_CFG" "$COPY_BIN/oc" use deepseek >/dev/null
-grep -q '"preset": "deepseek"' "$COPY_CFG/oh-my-opencode-slim.jsonc" || fail "copied oc use failed"
-[[ ! -d "$COPY_CFG/lib/__pycache__" ]] || fail "copied oc created __pycache__"
-ln -s /nonexistent/legacy-target "$COPY_CFG/opencode.json"
-ln -s /nonexistent/dangling-cfg "$COPY_CFG/opencode.jsonc.bak"
-mv "$COPY_CFG/opencode.jsonc" "$TMP/saved-oc.jsonc"
-ln -s /nonexistent/dangling-oc "$COPY_CFG/opencode.jsonc"
-keep_out="$(OPENCODE_CONFIG_DIR="$COPY_CFG" BIN_DIR="$COPY_BIN" "$REPO_DIR/install.sh" --copy)"
+# 10. install.sh PATH auto-detection, dangling config symlink preservation, and --migrate-v1 on broken symlink
+AUTO_CFG="$TMP/auto-cfg" AUTO_BIN="$TMP/auto-bin" AUTO_OCT="$TMP/auto-oct"
+ISO_PATH="$TMP/iso-path"
+mkdir -p "$ISO_PATH"
+for tool in python3 bash dirname mkdir chmod ln cp mv rm date; do
+  if p="$(command -v "$tool")"; then ln -s "$p" "$ISO_PATH/$tool"; fi
+done
+# No opencode or octet on isolated PATH -> must fail with clear message
+rc=0; no_cli_iso="$(PATH="$ISO_PATH" OPENCODE_CONFIG_DIR="$AUTO_CFG" OCT_CONFIG_DIR="$AUTO_OCT" BIN_DIR="$AUTO_BIN" "$REPO_DIR/install.sh" 2>&1)" || rc=$?
+[[ "$rc" -eq 1 ]] && grep -q 'neither opencode nor octet' <<<"$no_cli_iso" || fail "isolated no-CLI check failed (rc=$rc): $no_cli_iso"
+# Isolate PATH to opencode only -> auto-installs oc, not oct
+ln -s "$MOCK_BIN/opencode" "$ISO_PATH/opencode"
+PATH="$ISO_PATH" OPENCODE_CONFIG_DIR="$AUTO_CFG" OCT_CONFIG_DIR="$AUTO_OCT" BIN_DIR="$AUTO_BIN" "$REPO_DIR/install.sh" >/dev/null
+[[ -L "$AUTO_BIN/oc" && ! -e "$AUTO_BIN/oct" ]] || fail "auto-detect with only opencode should install oc only"
+
+ln -s /nonexistent/legacy-target "$AUTO_CFG/opencode.json"
+mv "$AUTO_CFG/opencode.jsonc" "$TMP/saved-oc.jsonc"
+ln -s /nonexistent/dangling-oc "$AUTO_CFG/opencode.jsonc"
+keep_out="$(OPENCODE_CONFIG_DIR="$AUTO_CFG" BIN_DIR="$AUTO_BIN" "$REPO_DIR/install.sh" oc)"
 grep -q '\[keep\].*opencode\.jsonc' <<<"$keep_out" || fail "install.sh should keep dangling config symlink: $keep_out"
-[[ -L "$COPY_CFG/opencode.jsonc" ]] || fail "install.sh overwrote dangling config symlink"
-rm -f "$COPY_CFG/opencode.jsonc" "$COPY_CFG/opencode.jsonc.bak"
-mv "$TMP/saved-oc.jsonc" "$COPY_CFG/opencode.jsonc"
-dry_out="$(OPENCODE_CONFIG_DIR="$COPY_CFG" BIN_DIR="$COPY_BIN" "$REPO_DIR/install.sh" --migrate-v1 --dry-run)"
+[[ -L "$AUTO_CFG/opencode.jsonc" ]] || fail "install.sh overwrote dangling config symlink"
+rm -f "$AUTO_CFG/opencode.jsonc"
+mv "$TMP/saved-oc.jsonc" "$AUTO_CFG/opencode.jsonc"
+dry_out="$(OPENCODE_CONFIG_DIR="$AUTO_CFG" BIN_DIR="$AUTO_BIN" "$REPO_DIR/install.sh" oc --migrate-v1 --dry-run)"
 grep -q '^(dry-run) \[migrate\]' <<<"$dry_out" || fail "dry-run migrate missing (dry-run) prefix: $dry_out"
-[[ -L "$COPY_CFG/opencode.json" ]] || fail "dry-run actually moved broken symlink"
-OPENCODE_CONFIG_DIR="$COPY_CFG" BIN_DIR="$COPY_BIN" "$REPO_DIR/install.sh" --migrate-v1 >/dev/null
-[[ ! -L "$COPY_CFG/opencode.json" && ! -e "$COPY_CFG/opencode.json" ]] || fail "migrate-v1 failed to move broken symlink"
-ok "install.sh symlink->--copy (with lib/ + e2e copied oc run) and --migrate-v1"
+[[ -L "$AUTO_CFG/opencode.json" ]] || fail "dry-run actually moved broken symlink"
+OPENCODE_CONFIG_DIR="$AUTO_CFG" BIN_DIR="$AUTO_BIN" "$REPO_DIR/install.sh" oc --migrate-v1 >/dev/null
+[[ ! -L "$AUTO_CFG/opencode.json" && ! -e "$AUTO_CFG/opencode.json" ]] || fail "migrate-v1 failed to move broken symlink"
+ok "install.sh PATH auto-detect, dangling symlink preservation, and --migrate-v1"
 
 # 11. oc use symlink-safe atomic write + null preset / null presets JSON edge cases
 SYM_CFG="$TMP/sym-cfg" SYM_REAL="$TMP/sym-real"
@@ -451,7 +453,7 @@ local_key.write_text("dummy\n", encoding="utf-8")
     }
 }), encoding="utf-8")
 (cdir / "oh-my-opencode-slim.jsonc").write_text(
-    (oc_path.parent.parent / "config" / "oh-my-opencode-slim.jsonc").read_text(encoding="utf-8"),
+    (oc_path.parent.parent / "config" / "opencode" / "oh-my-opencode-slim.jsonc").read_text(encoding="utf-8"),
     encoding="utf-8",
 )
 
@@ -1041,7 +1043,7 @@ assert "llama-4" not in oc.parse_jsonc(oc_file.read_text())["providers"]["my-box
 
 # Add custom model to starter opencode.jsonc (which has no "providers" key yet)
 starter_oc = tmp / "starter-opencode.jsonc"
-starter_oc.write_text((oc_path.parent.parent / "config" / "opencode.jsonc").read_text(encoding="utf-8"), encoding="utf-8")
+starter_oc.write_text((oc_path.parent.parent / "config" / "opencode" / "opencode.jsonc").read_text(encoding="utf-8"), encoding="utf-8")
 oc.save_custom_model(starter_oc, "local-llm", "m1", name="My Local", base_url="http://127.0.0.1:8080/v1", auth="none", context=65536, output=16384, vision=False, reasoning=True)
 assert "// Universal instructions" in starter_oc.read_text(encoding="utf-8")
 assert oc.parse_jsonc(starter_oc.read_text())["providers"]["local-llm"]["models"]["m1"]["limit"]["context"] == 65536
@@ -1181,17 +1183,12 @@ py_junk="$(find "$REPO_DIR" -name '__pycache__' -o -name '*.pyc')"
 [[ -z "$py_junk" ]] || fail "bytecode files left in repo: $py_junk"
 ok "PTY Launch Card smoke (100x30, 80x24 incl. ^S save, 60x16) and zero __pycache__/*.pyc in repo"
 
-# 22. lib/SHA256SUMS, sibling parity with occams-octet, and public-repo private-name leak check
-(cd "$REPO_DIR" && sha256sum -c lib/SHA256SUMS >/dev/null) || fail "lib/SHA256SUMS checksum mismatch"
-if [[ -d "$REPO_DIR/../occams-octet/lib" ]]; then
-  for f in core.py tui.py SHA256SUMS; do
-    cmp -s "$REPO_DIR/lib/$f" "$REPO_DIR/../occams-octet/lib/$f" || fail "lib/$f drifted from ../occams-octet/lib/$f"
-  done
-fi
+# 22. Single unified lib/ and public-repo private-name leak check
+[[ ! -e "$REPO_DIR/lib/SHA256SUMS" ]] || fail "lib/SHA256SUMS should be removed in unified repo"
 LEAK_RE='bt''-lab-|ts\.bin''\.tl|(^|[^A-Za-z0-9_])/(home|Users)/[A-Za-z0-9_-]+'
 if grep -rnIE --exclude-dir=.git -- "$LEAK_RE" "$REPO_DIR"; then
   fail "private hostname or local home path leaked into repo"
 fi
-ok "lib/SHA256SUMS, sibling parity, and public-repo leak check"
+ok "single unified lib/ and public-repo leak check"
 
 echo "ALL $pass TEST GROUPS PASSED"

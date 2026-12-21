@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""occams-lineup — zero-dependency Octet API 0.4 extension for team routing & /lineup."""
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+API_VERSION, FLAG_NAME, MAX_BYTES = "0.4", "occams-lineup-json", 1024 * 1024
+SUPPORTED_FEATURES = ("request_cancellation", "content_parts")
+ROLE_ORDER = ("explorer", "analyst", "implementer", "reviewer")
+VALID_REASONING = frozenset({"inherit", "off", "on", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+DEFAULT_PROFILES: dict[str, tuple[str, list[str]]] = {
+    "explorer": ("explore", ["read", "bash"]),
+    "analyst": ("research", ["read", "bash"]),
+    "implementer": ("test-analysis", ["read", "edit", "write", "bash"]),
+    "reviewer": ("review", ["read", "bash"]),
+}
+
+class _RpcError(Exception):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+def _log(msg: str) -> None:
+    try:
+        raw = json.dumps({"level": "warning", "extension": "occams-lineup", "message": msg}) + "\n"
+        sys.stderr.buffer.write(raw.encode("utf-8"))
+        sys.stderr.buffer.flush()
+    except OSError:
+        pass
+
+def _send(payload: Mapping[str, Any]) -> None:
+    raw = (json.dumps(dict(payload), separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+    if len(raw) > MAX_BYTES:
+        _log("outbound JSON-RPC response exceeded size limit")
+        err = {"jsonrpc": "2.0", "id": payload.get("id"), "error": {"code": -32603, "message": "response exceeds size limit"}}
+        raw = (json.dumps(err, separators=(",", ":")) + "\n").encode("utf-8")
+    sys.stdout.buffer.write(raw)
+    sys.stdout.buffer.flush()
+
+def _err(req_id: Any, code: int, message: str, data: Any = None) -> None:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    _send({"jsonrpc": "2.0", "id": req_id, "error": err})
+
+def _extract_flag(flag_values: Any, name: str) -> str | None:
+    if isinstance(flag_values, list):
+        for item in flag_values:
+            if isinstance(item, Mapping) and item.get("name") == name:
+                return item.get("value") if isinstance(item.get("value"), str) else None
+    elif isinstance(flag_values, Mapping):
+        val = flag_values.get(name)
+        return val if isinstance(val, str) else None
+    return None
+
+def _parse_lineup(raw: str | None) -> dict[str, Any] | None:
+    if not raw or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        _log("ignoring invalid --occams-lineup-json payload")
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+def _clean_id(val: Any) -> str:
+    text = str(val or "").strip()
+    return "inherit" if not text or text == "-" else text
+
+def _clean_reasoning(val: Any) -> str:
+    text = str(val or "").strip().lower()
+    return text if text in VALID_REASONING else "inherit"
+
+def _role_rows(lineup: Mapping[str, Any]) -> list[dict[str, Any]]:
+    roles_raw = lineup.get("roles") if isinstance(lineup.get("roles"), Mapping) else {}
+    rows: list[dict[str, Any]] = []
+    for name in ROLE_ORDER:
+        entry = roles_raw.get(name)
+        if not isinstance(entry, Mapping):
+            continue
+        raw_model = str(entry.get("model") or "").strip()
+        if not raw_model or raw_model == "-":
+            continue
+        prof_def, tools_def = DEFAULT_PROFILES.get(name, ("explore", ["read", "bash"]))
+        raw_tools = entry.get("tools")
+        tools = [str(t) for t in raw_tools if isinstance(t, str)] if isinstance(raw_tools, list) and raw_tools else list(tools_def)
+        rows.append({
+            "role": name, "provider": "inherit" if raw_model == "inherit" else _clean_id(entry.get("provider")),
+            "auth": str(entry.get("auth") or "").strip(), "model": raw_model,
+            "reasoning": _clean_reasoning(entry.get("reasoning")), "profile": str(entry.get("profile") or prof_def),
+            "tools": tools, "fallbacks": int(entry.get("fallbacks") or 0), "ready": bool(entry.get("ready", True)),
+        })
+    return rows
+
+def _fmt_prov(prov: str, auth: str, ready: bool) -> str:
+    base = f"{prov} ({auth})" if auth and prov not in ("", "-", "inherit") else prov
+    return base if ready else f"{base} !"
+
+def _review_status(lineup: Mapping[str, Any]) -> str:
+    note = lineup.get("review_note")
+    if isinstance(note, str) and note.strip():
+        return note.strip()
+    return "Cross-family review verified" if lineup.get("cross_family", True) else "Same-family review (check model diversity)"
+
+def render_context(lineup: Mapping[str, Any]) -> str:
+    preset = str(lineup.get("preset") or "default")
+    lead = lineup.get("lead") if isinstance(lineup.get("lead"), Mapping) else {}
+    roles = _role_rows(lineup)
+    lines = [
+        f"## Occams Team Lineup (`{preset}` · Lead: `{_clean_id(lead.get('model'))}` · reasoning: `{_clean_reasoning(lead.get('reasoning'))}`)",
+        "Delegate focused work via `subagent_spawn` (`background: true` by default):",
+        "| Role | `provider` | `model` | `reasoning` | `profile` | `tools` |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in roles:
+        prov_cell = f"`{r['provider']}`" if r["ready"] else f"`{r['provider']}` (!)"
+        lines.append(f"| {r['role']} | {prov_cell} | `{r['model']}` | `{r['reasoning']}` | `{r['profile']}` | `{json.dumps(r['tools'])}` |")
+    lines.extend([
+        "",
+        "### Octet Delegation & Review Contract",
+        "- **Explicit route & tools:** Always pass explicit `provider`, `model`, `reasoning`, and `tools` from the table on every `subagent_spawn` (never omit them, or workers inherit the lead model and write tools). If a route is marked `(!)` or rejected (`unsupported_model`/`unsupported_reasoning`), call `subagent_models` to resolve the exact host ID.",
+        "- **Delegation & scope:** Keep trivial edits inline; fan out parallel read-only `explorer` (`bash` read-only, or `[\"read\"]` when search is unnecessary) and `analyst` workers. Keep MCP, browser, and web tools on `lead`.",
+        "- **Implementer & shared `cwd`:** Subagents share `cwd` (no isolation). Assign strictly disjoint file ownership to parallel `implementer` workers and state explicit edit scope, owned files, and verification commands in `task` (overrides upstream `profile: \"test-analysis\"` framing).",
+        f"- **Adversarial review ({_review_status(lineup)}):** Enforce `~/.agents/AGENTS.md`'s Adversarial Review Invariant via fresh `reviewer` (`profile: \"review\"`) on actual diff/paths (`REVISE` -> `implementer` -> re-verify, cap 2 rounds; optionally pair `analyst` + `reviewer` on high-stakes changes).",
+    ])
+    if not lineup.get("cross_family", True):
+        lines.append("- **Same-family warning:** Active reviewer shares a family with lead/implementer; pick an alternate ready family via `subagent_models` or explicitly label the review `same-family (reduced independence)`.")
+    if str(lead.get("auth") or "").strip() == "local" or any(r["auth"] == "local" for r in roles):
+        lines.append("- **Local concurrency:** Local Strata serves 1 slot at a time: max 1 concurrent local worker; never fan out parallel local implementers.")
+    return "\n".join(lines)
+
+def render_command(lineup: Mapping[str, Any] | None) -> str:
+    if not lineup:
+        return "Occams Lineup: inactive (launched without `oct` or no `--occams-lineup-json` supplied)."
+    if lineup.get("mode") == "solo":
+        return "Occams Lineup: solo mode (native Octet, extensions off)."
+    lead = lineup.get("lead") if isinstance(lineup.get("lead"), Mapping) else {}
+    lead_fb = f" (+{int(lead.get('fallbacks') or 0)})" if lead.get("fallbacks") else ""
+    lead_prov = _fmt_prov(_clean_id(lead.get("provider")), str(lead.get("auth") or "").strip(), bool(lead.get("ready", True)))
+    lines = [
+        f"Occams Lineup · preset: {lineup.get('preset') or 'default'} · mode: {lineup.get('mode') or 'team'}",
+        f"Lead: {_clean_id(lead.get('model'))} · reasoning: {_clean_reasoning(lead.get('reasoning'))} · provider: {lead_prov}{lead_fb}", "",
+    ]
+    roles = _role_rows(lineup)
+    if roles:
+        rows = [("ROLE", "PROVIDER", "MODEL", "REASONING", "PROFILE", "TOOLS")]
+        for r in roles:
+            fb = f" (+{r['fallbacks']})" if r["fallbacks"] else ""
+            rows.append((r["role"], _fmt_prov(r["provider"], r["auth"], r["ready"]), r["model"] + fb, r["reasoning"], r["profile"], ",".join(r["tools"])))
+        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+        for i, row in enumerate(rows):
+            lines.append("  ".join(cell.ljust(widths[j]) for j, cell in enumerate(row)).rstrip())
+            if i == 0:
+                lines.append("  ".join("-" * w for w in widths))
+    else:
+        lines.append("(no subagent roles configured)")
+    lines.extend(["", f"Review: {'✓' if lineup.get('cross_family', True) else '!'} {_review_status(lineup)}"])
+    if str(lead.get("auth") or "").strip() == "api$" or any(r["auth"] == "api$" for r in roles):
+        lines.append("Note: uses pay-per-token API (api$)")
+    return "\n".join(lines)
+
+def handle_initialize(params: Any, state: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(params, Mapping):
+        raise _RpcError(-32602, "initialize params must be an object")
+    if params.get("api_version") != API_VERSION:
+        raise _RpcError(-32010, f"unsupported API version: {params.get('api_version')!r}")
+    proto = params.get("protocol")
+    if not isinstance(proto, Mapping):
+        raise _RpcError(-32602, "API 0.4 initialize requires a protocol object")
+    if proto.get("version") != API_VERSION:
+        raise _RpcError(-32010, f"unsupported protocol version: {proto.get('version')!r}")
+    req_raw, opt_raw = proto.get("required_features", []), proto.get("optional_features", [])
+    if not isinstance(req_raw, list) or not isinstance(opt_raw, list):
+        raise _RpcError(-32602, "required_features and optional_features must be lists")
+    req, opt = [f for f in req_raw if isinstance(f, str)], [f for f in opt_raw if isinstance(f, str)]
+    if bad := [f for f in req if f not in SUPPORTED_FEATURES]:
+        raise _RpcError(-32011, f"unsupported required features: {', '.join(bad)}")
+    state["lineup"] = _parse_lineup(_extract_flag(params.get("flag_values"), FLAG_NAME))
+    state["initialized"] = True
+    return {
+        "api_version": API_VERSION, "tools": [],
+        "commands": [{"name": "lineup", "description": "Show active Occams preset, team roles, and cross-family review status", "usage": "/lineup"}],
+        "protocol": {"version": API_VERSION, "features": [f for f in dict.fromkeys(req + opt) if f in SUPPORTED_FEATURES],
+                     "limits": {"max_concurrent_requests": 1}},
+    }
+
+def main() -> int:
+    state: dict[str, Any] = {"initialized": False, "lineup": None}
+    try:
+        for raw in sys.stdin.buffer:
+            if len(raw) > MAX_BYTES:
+                _err(None, -32700, "JSON-RPC message exceeds size limit")
+                continue
+            if not (trimmed := raw.rstrip(b"\r\n")).strip():
+                continue
+            try:
+                msg = json.loads(trimmed.decode("utf-8"))
+            except UnicodeDecodeError:
+                _err(None, -32700, "invalid UTF-8 in JSON-RPC message")
+                continue
+            except json.JSONDecodeError as exc:
+                _err(None, -32700, f"invalid JSON: {exc.msg}")
+                continue
+            if not isinstance(msg, Mapping) or msg.get("jsonrpc") != "2.0":
+                bad_id = msg.get("id") if isinstance(msg, Mapping) else None
+                _err(None if isinstance(bad_id, bool) else bad_id, -32600, "invalid JSON-RPC 2.0 request")
+                continue
+            has_id, req_id, method = ("id" in msg), msg.get("id"), msg.get("method")
+            if has_id and (isinstance(req_id, bool) or not isinstance(req_id, (str, int, type(None)))):
+                _err(None, -32600, "invalid JSON-RPC request id")
+                continue
+            if not isinstance(method, str) or not method:
+                if has_id:
+                    _err(req_id, -32600, "method must be a non-empty string")
+                continue
+            if not has_id:
+                continue
+            params = msg.get("params", {})
+            try:
+                if method == "initialize":
+                    if state["initialized"]:
+                        _err(req_id, -32600, "already initialized")
+                    else:
+                        _send({"jsonrpc": "2.0", "id": req_id, "result": handle_initialize(params, state)})
+                elif method == "shutdown":
+                    _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+                    return 0
+                elif not state["initialized"]:
+                    _err(req_id, -32002, "extension is not initialized")
+                elif method == "context/collect":
+                    lu = state["lineup"]
+                    res = [] if (not lu or lu.get("mode") == "solo") else [{"label": "occams-lineup", "content": render_context(lu), "placement": "system_suffix"}]
+                    _send({"jsonrpc": "2.0", "id": req_id, "result": res})
+                elif method == "command/execute":
+                    if not isinstance(params, Mapping) or params.get("name") != "lineup":
+                        _err(req_id, -32601, f"unknown command: {params.get('name') if isinstance(params, Mapping) else None}")
+                    else:
+                        _send({"jsonrpc": "2.0", "id": req_id, "result": {"text": render_command(state["lineup"]), "notifications": [], "context": []}})
+                else:
+                    _err(req_id, -32601, f"unknown method: {method}")
+            except _RpcError as exc:
+                _err(req_id, exc.code, str(exc))
+            except Exception as exc:
+                _log(f"handler error for {method}: {exc}")
+                _err(req_id, -32603, "internal error")
+    except BrokenPipeError:
+        return 0
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

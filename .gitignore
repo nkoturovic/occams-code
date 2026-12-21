@@ -6,6 +6,8 @@ secrets/
 *.pem
 auth.json
 mcp-oauth.json
+custom.json
+mcp.json
 local.*.jsonc
 
 # Runtime and tool artifacts
@@ -19,4 +21,6 @@ package-lock.json
 .v1-backup-*/
 __pycache__/
 *.pyc
+*.pyo
+.DS_Store
 *.bak

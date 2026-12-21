@@ -1,0 +1,1358 @@
+#!/usr/bin/env python3
+"""oct — Occams Octet launcher, Launch Card TUI, and interactive lineup editor."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+_LIB = Path(__file__).resolve().parent.parent / "lib"
+if str(_LIB) not in sys.path:
+    sys.path.insert(0, str(_LIB))
+
+import base64, copy, hashlib, json, os, re, shutil, signal, sqlite3, subprocess
+from collections.abc import Collection, Mapping, Sequence
+from contextlib import suppress
+from urllib.parse import urlparse
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None  # type: ignore[assignment]
+
+import core
+
+VERSION = "1.1.0"
+ROLES = ("lead", "explorer", "analyst", "implementer", "reviewer")
+TEAM_ROLES = ROLES[1:]
+ROLE_META: dict[str, tuple[str, list[str]]] = {
+    "explorer": ("explore", ["read", "bash"]), "analyst": ("research", ["read", "bash"]),
+    "implementer": ("test-analysis", ["read", "edit", "write", "bash"]), "reviewer": ("review", ["read", "bash"]),
+}
+OCTET_SUBCMDS = {
+    "sessions", "herdr", "extension", "migrate", "update",
+    "batch", "catalog", "eval", "doctor", "setup", "help",
+}
+REASONING_TOKENS = frozenset({"off", "on", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "inherit"})
+DEFAULT_REASONING = ("", "off", "low", "medium", "high", "xhigh", "max")
+MAX_LINEUP_JSON_BYTES = 4096
+
+PROVIDER_ENV: dict[str, tuple[str, ...]] = {
+    "openai": ("OPENAI_API_KEY",), "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"),
+    "deepseek": ("DEEPSEEK_API_KEY",), "openrouter": ("OPENROUTER_API_KEY",), "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "groq": ("GROQ_API_KEY",), "cerebras": ("CEREBRAS_API_KEY",), "xai": ("XAI_API_KEY",), "together": ("TOGETHER_API_KEY",),
+    "fireworks": ("FIREWORKS_API_KEY",), "nvidia": ("NVIDIA_API_KEY",), "huggingface": ("HF_TOKEN", "HUGGINGFACE_API_KEY"),
+    "moonshotai": ("MOONSHOT_API_KEY",), "moonshotai-cn": ("MOONSHOT_API_KEY",), "xiaomi": ("XIAOMI_API_KEY",),
+    "minimax": ("MINIMAX_API_KEY",), "minimax-cn": ("MINIMAX_CN_API_KEY",), "opencode": ("OPENCODE_API_KEY",),
+    "opencode-go": ("OPENCODE_API_KEY",), "mistral": ("MISTRAL_API_KEY",), "kimi-coding": ("KIMI_API_KEY",),
+    "baseten": ("BASETEN_API_KEY",), "qwen-token-plan": ("QWEN_TOKEN_PLAN_API_KEY",),
+    "qwen-token-plan-cn": ("QWEN_TOKEN_PLAN_CN_API_KEY",), "qwen-token-plan-individual": ("QWEN_TOKEN_PLAN_API_KEY",),
+    "meta": ("META_API_KEY",), "zai-coding-cn": ("ZAI_CODING_CN_API_KEY",), "vercel-ai-gateway": ("AI_GATEWAY_API_KEY",),
+    "azure-openai": ("AZURE_OPENAI_API_KEY",), "bedrock": ("AWS_ACCESS_KEY_ID", "AWS_PROFILE"),
+    "vertex": ("GOOGLE_APPLICATION_CREDENTIALS",), "cloudflare-workers-ai": ("CLOUDFLARE_API_KEY",),
+    "cloudflare-ai-gateway": ("CLOUDFLARE_API_KEY",), "xiaomi-token-plan-ams": ("XIAOMI_TOKEN_PLAN_AMS_API_KEY",),
+    "xiaomi-token-plan-cn": ("XIAOMI_TOKEN_PLAN_CN_API_KEY",), "xiaomi-token-plan-sgp": ("XIAOMI_TOKEN_PLAN_SGP_API_KEY",),
+}
+CREDENTIAL_FILES: dict[str, tuple[tuple[str, ...], str]] = {
+    "codex.json": (("codex",), "sub"), "copilot.json": (("github-copilot", "copilot"), "sub"),
+    "kimi.json": (("kimi-coding-subscription",), "sub"), "meta.json": (("meta-subscription",), "sub"),
+    "openrouter.json": (("openrouter-oauth",), "api$"), "grok.json": (("xai-subscription", "grok"), "sub"),
+}
+OAUTH_LOGIN_PROVIDERS: tuple[tuple[str, str, str, str], ...] = (
+    ("codex", "ChatGPT Codex OAuth", "codex", "sub"), ("copilot", "GitHub Copilot OAuth", "github-copilot", "sub"),
+    ("kimi", "Kimi Code OAuth", "kimi-coding-subscription", "sub"), ("meta", "Meta Muse OAuth", "meta-subscription", "sub"),
+    ("grok", "SuperGrok / xAI OAuth", "xai-subscription", "sub"), ("openrouter", "OpenRouter OAuth (API key)", "openrouter-oauth", "api$"),
+)
+ENV_AUTH_SUMMARY: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("qwen-token-plan", ("QWEN_TOKEN_PLAN_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY")), ("kimi-coding", ("KIMI_API_KEY",)),
+    ("deepseek", ("DEEPSEEK_API_KEY",)), ("meta", ("META_API_KEY",)),
+    ("anthropic", ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")), ("openai", ("OPENAI_API_KEY",)),
+    ("openrouter", ("OPENROUTER_API_KEY",)), ("gemini", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
+)
+PLAN_PROVIDERS = {
+    "qwen-token-plan", "qwen-token-plan-individual", "qwen-token-plan-cn", "kimi-coding",
+    "zai-coding-cn", "opencode-go", "xiaomi-token-plan-ams", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp",
+}
+HIGH_COST_API_PROVIDERS = {
+    "anthropic", "openai", "openrouter", "openrouter-oauth", "gemini",
+    "vertex", "xai", "mistral", "bedrock", "azure-openai", "vercel-ai-gateway",
+}
+HIGH_COST_CUSTOM_HOSTS = ("anthropic.com", "openai.com", "openrouter.ai", "googleapis.com", "x.ai", "mistral.ai")
+
+_API_NAME_RE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9._+:/@-]{0,160}$")
+_ENV_VAR_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
+_CUSTOM_EP_RE = re.compile(r"^custom-provider-\d+-(.+)$")
+
+parse_jsonc, load_secrets, apply_env_aliases = core.parse_jsonc, core.load_secrets, core.apply_env_aliases
+fmt_age, xdg_base, secrets_env_path = core.fmt_age, core.xdg_base, core.secrets_env_path
+save_preset_edit, rename_preset_file, delete_preset_file = (
+    core.save_preset_edit, core.rename_preset_file, core.delete_preset_file,
+)
+_eval_strata = core.eval_strata
+
+def _die(msg: str, code: int = 1) -> int:
+    print(msg, file=sys.stderr)
+    return code
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+def cfg_dir() -> Path:
+    if os.environ.get("OCT_CONFIG_DIR"):
+        return Path(os.environ["OCT_CONFIG_DIR"]).expanduser()
+    return xdg_base("XDG_CONFIG_HOME", ".config") / "occams-octet"
+
+def octet_home() -> Path:
+    return Path.home() / ".octet"
+
+def custom_json_path(ohome: Path) -> Path:
+    return ohome / "credentials" / "custom.json"
+
+def presets_path(cdir: Path) -> Path:
+    p = cdir / "presets.jsonc"
+    return p if p.exists() or not (cdir / "presets.json").exists() else cdir / "presets.json"
+
+def find_project_presets(cwd: Path) -> Path | None:
+    return core.find_project_file(cwd, ".octet", ("occams-presets.jsonc", "occams-presets.json"))
+
+def set_default_preset(cdir: Path, name: str) -> tuple[bool, str]:
+    return core.set_default_preset(presets_path(cdir), name)
+
+def validate_custom_auth(kind: str, var: str) -> str | None:
+    k = kind.strip().lower()
+    if k not in ("none", "bearer_env"):
+        return "Auth kind must be 'none' or 'bearer_env' (literal API keys are forbidden)"
+    if k == "bearer_env" and not _ENV_VAR_RE.fullmatch(var.strip()):
+        return "Auth env var must match [A-Z_][A-Z0-9_]*"
+    return None
+
+def _read_custom_doc(path: Path) -> dict:
+    if not path.exists():
+        return {"version": 1, "providers": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name}: root must be a JSON object")
+    return data
+
+def _write_custom_doc(path: Path, data: dict) -> None:
+    rendered = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    core.atomic_write(path, rendered, nofollow=True, mode=0o600, require_single_link=True, lock=True)
+
+def load_custom_models(ohome: Path) -> list[dict]:
+    path = custom_json_path(ohome)
+    if not path.is_file():
+        return []
+    try:
+        provs = _read_custom_doc(path).get("providers")
+    except Exception:
+        return []
+    if not isinstance(provs, Mapping):
+        return []
+    out: list[dict] = []
+    for pid, pcfg in provs.items():
+        if not isinstance(pid, str) or not pid or not isinstance(pcfg, Mapping):
+            continue
+        auth = pcfg.get("auth") if isinstance(pcfg.get("auth"), Mapping) else {}
+        akind = str(auth.get("kind") or "none").lower()
+        avar = str(auth.get("var") or "") if akind == "bearer_env" else ""
+        burl, plabel = str(pcfg.get("base_url") or ""), str(pcfg.get("label") or pid)
+        for mcfg in (pcfg.get("models") or []) if isinstance(pcfg.get("models"), list) else ():
+            if isinstance(mcfg, Mapping) and isinstance(mcfg.get("api_name"), str) and (an := mcfg["api_name"].strip()):
+                out.append({
+                    "pid": pid, "label": plabel, "api_name": an,
+                    "display_name": str(mcfg.get("display_name") or an), "base_url": burl,
+                    "auth_kind": akind if akind in ("none", "bearer_env") else "none", "auth_var": avar,
+                    "context_window": int(mcfg.get("context_window") or 131072),
+                    "max_output_tokens": int(mcfg.get("max_output_tokens") or 32768),
+                    "vision": bool(mcfg.get("vision", False)), "reasoning": bool(mcfg.get("reasoning", True)),
+                    "reasoning_values": mcfg.get("reasoning_values"),
+                })
+    return out
+
+def _validate_api_name(raw: str) -> str | None:
+    val = raw.strip()
+    if not _API_NAME_RE.fullmatch(val) or val.startswith("/") or val.endswith("/"):
+        return "1..160 safe chars (no leading/trailing /)"
+    return None
+
+def save_custom_model(
+    custom_path: Path, pid: str, api_name: str, *, label: str = "", display_name: str = "", base_url: str = "",
+    auth_kind: str = "none", auth_var: str = "", context_window: int = 131072, max_output_tokens: int = 32768,
+    vision: bool = False, reasoning: bool = True, orig_api_name: str | None = None,
+) -> None:
+    pid, api_name = pid.strip(), api_name.strip()
+    if not core.PID_RE.fullmatch(pid):
+        raise ValueError("Provider ID must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+    if _validate_api_name(api_name) is not None:
+        raise ValueError("Model API name must be 1..160 safe characters (no ~ or spaces)")
+    if (aerr := validate_custom_auth(auth_kind, auth_var)) is not None:
+        raise ValueError(aerr)
+    if context_window <= 0 or max_output_tokens <= 0:
+        raise ValueError("Context window and max output tokens must be positive integers")
+    data = copy.deepcopy(_read_custom_doc(custom_path))
+    data.setdefault("version", 1)
+    if not isinstance(data.get("providers"), dict):
+        data["providers"] = {}
+    provs = data["providers"]
+    ex_p = provs.get(pid) if isinstance(provs.get(pid), dict) else None
+    burl = base_url.strip()
+    if ex_p is None and not burl:
+        raise ValueError("Base URL is required for a new provider")
+    if burl:
+        ok_u, err_u = core.validate_endpoint_url(burl)
+        if not ok_u:
+            raise ValueError(err_u)
+    pobj: dict = copy.deepcopy(ex_p) if ex_p is not None else {"auto_discover": False, "models": []}
+    if label.strip() or not pobj.get("label"):
+        pobj["label"] = label.strip() or pid
+    if burl:
+        pobj["base_url"] = burl
+    kind_c = auth_kind.strip().lower()
+    pobj["auth"] = {"kind": "none"} if kind_c == "none" else {"kind": "bearer_env", "var": auth_var.strip()}
+    models = list(pobj.get("models")) if isinstance(pobj.get("models"), list) else []
+    target_key = (orig_api_name or api_name).strip()
+    midx = next((i for i, m in enumerate(models) if isinstance(m, Mapping) and m.get("api_name") == target_key), None)
+    mobj = copy.deepcopy(dict(models[midx])) if midx is not None else {"tools": True, "parallel_tool_calls": True, "context_window_configured": True}
+    mobj["api_name"] = api_name
+    mobj["display_name"] = display_name.strip() or str(mobj.get("display_name") or api_name)
+    mobj["context_window"], mobj["max_output_tokens"] = int(context_window), int(max_output_tokens)
+    mobj["vision"], mobj["reasoning"] = bool(vision), bool(reasoning)
+    mobj.setdefault("tools", True)
+    if midx is not None:
+        models[midx] = mobj
+    else:
+        models.append(mobj)
+    pobj["models"] = models
+    provs[pid] = pobj
+    _write_custom_doc(custom_path, data)
+
+def delete_custom_model(custom_path: Path, pid: str, api_name: str) -> None:
+    if not custom_path.exists():
+        raise ValueError(f"config not found: {custom_path}")
+    data = copy.deepcopy(_read_custom_doc(custom_path))
+    provs = data.get("providers")
+    if not isinstance(provs, dict) or not isinstance(provs.get(pid), dict):
+        raise ValueError(f"Unknown custom provider '{pid}'")
+    pobj = provs[pid]
+    old_m = pobj.get("models") or []
+    models = [m for m in old_m if not (isinstance(m, Mapping) and m.get("api_name") == api_name)]
+    if len(models) == len(old_m):
+        raise ValueError(f"Model '{api_name}' not found under provider '{pid}'")
+    if models or pobj.get("auto_discover"):
+        pobj["models"] = models
+    else:
+        provs.pop(pid, None)
+    _write_custom_doc(custom_path, data)
+
+def find_model_references(cdir: Path, cwd: Path, model_ref: str) -> list[str]:
+    refs: list[str] = []
+    for path in (presets_path(cdir), find_project_presets(cwd)):
+        if path and path.is_file():
+            presets = core.read_jsonc_obj(path)[0].get("presets") or {}
+            for pname, pcfg in presets.items() if isinstance(presets, Mapping) else ():
+                for role, ent in pcfg.items() if isinstance(pcfg, Mapping) else ():
+                    if any(parse_candidate(c)[1] == model_ref for c in _extract_candidates(ent)):
+                        refs.append(f"{pname}.{role}")
+    return refs
+
+def _custom_provider_ready(pcfg: Mapping[str, object], env: Mapping[str, str]) -> bool:
+    if isinstance(auth := pcfg.get("auth"), Mapping):
+        kind = str(auth.get("kind") or "").lower()
+        if kind == "none":
+            return True
+        if kind == "bearer_env":
+            return isinstance(var := auth.get("var"), str) and bool(env.get(var))
+        if kind in ("bearer_literal", "api_key"):
+            val = auth.get("value") or auth.get("token") or auth.get("api_key") or pcfg.get("api_key")
+            return isinstance(val, str) and bool(val.strip())
+        return False
+    if isinstance(ev := pcfg.get("api_key_env"), str) and ev.strip():
+        return bool(env.get(ev.strip()))
+    if "api_key" in pcfg:
+        return isinstance(ak := pcfg.get("api_key"), str) and bool(ak.strip())
+    return bool(pcfg.get("base_url"))
+
+def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
+    return bool(host) and any(host == s or host.endswith(f".{s}") for s in suffixes)
+
+def _classify_custom(pcfg: Mapping[str, object]) -> str:
+    auth = pcfg.get("auth")
+    kind = str(auth.get("kind") or "").lower() if isinstance(auth, Mapping) else ""
+    url = str(pcfg.get("base_url") or "")
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    low, path = url.lower(), (parsed.path or "").lower()
+    if kind == "none" or core.is_local_url(url):
+        return "local"
+    if (
+        "/coding/" in low
+        or path.rstrip("/").endswith("/coding")
+        or host.startswith(("coding.", "coding-intl."))
+        or ".coding." in host
+        or ".coding-intl." in host
+        or "coding-plan" in low
+        or "token-plan" in low
+    ):
+        return "plan"
+    return "api$" if _host_matches(host, HIGH_COST_CUSTOM_HOSTS) else "api"
+
+def _codex_cred_usable(path: Path) -> bool:
+    try:
+        if not path.is_file() or not (0 < path.stat().st_size <= 65536):
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, Mapping):
+        return False
+    toks = data.get("tokens") if isinstance(data.get("tokens"), Mapping) else data
+    if "refresh_token" in toks and not str(toks.get("refresh_token") or "").strip():
+        return False
+    if isinstance(at := toks.get("access_token"), str) and at.count(".") == 2:
+        with suppress(Exception):
+            seg = at.split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+            ac = claims.get("https://api.openai.com/auth") if isinstance(claims, Mapping) else None
+            if isinstance(ac, Mapping) and ac.get("localhost") is True:
+                return False
+    return True
+
+def _classify_builtin(pid: str) -> str:
+    return "plan" if pid in PLAN_PROVIDERS else ("api$" if pid in HIGH_COST_API_PROVIDERS else "api")
+
+def detect_provider_info(env: Mapping[str, str], ohome: Path) -> tuple[dict[str, str], dict[str, str]]:
+    auth = {pid: _classify_builtin(pid) for pid, keys in PROVIDER_ENV.items() if any(env.get(k) for k in keys)}
+    custom_urls: dict[str, str] = {}
+    creds = ohome / "credentials"
+    if (api_dir := creds / "api-keys").is_dir():
+        with suppress(OSError):
+            for entry in api_dir.iterdir():
+                if entry.suffix == ".json" and entry.is_file() and entry.stat().st_size > 0:
+                    auth.setdefault(entry.stem, _classify_builtin(entry.stem))
+    for fname, (pids, tag) in CREDENTIAL_FILES.items():
+        path, ok = creds / fname, False
+        if fname == "codex.json":
+            ok = _codex_cred_usable(path)
+        else:
+            with suppress(OSError):
+                ok = path.is_file() and path.stat().st_size > 0
+        if ok:
+            for pid in pids:
+                auth[pid] = tag
+    if (custom_path := custom_json_path(ohome)).is_file():
+        with suppress(Exception):
+            data = json.loads(custom_path.read_text(encoding="utf-8"))
+            if isinstance(data, Mapping):
+                if isinstance(provs := data.get("providers"), Mapping):
+                    for pid, cfg in provs.items():
+                        if isinstance(pid, str) and pid and isinstance(cfg, Mapping) and _custom_provider_ready(cfg, env):
+                            auth[f"custom/{pid}"] = _classify_custom(cfg)
+                            if isinstance(burl := cfg.get("base_url"), str) and burl.strip():
+                                custom_urls[f"custom/{pid}"] = burl.strip()
+                elif data.get("base_url") and _custom_provider_ready(data, env):
+                    auth["custom"], custom_urls["custom"] = _classify_custom(data), str(data["base_url"]).strip()
+    return auth, custom_urls
+
+def detect_provider_auth(env: Mapping[str, str], ohome: Path) -> dict[str, str]:
+    return detect_provider_info(env, ohome)[0]
+
+def detect_ready_providers(env: Mapping[str, str], ohome: Path) -> set[str]:
+    return set(detect_provider_auth(env, ohome))
+
+def _extract_candidates(entry: object) -> list[str]:
+    if isinstance(entry, str) and entry.strip():
+        return [entry.strip()]
+    if isinstance(entry, list):
+        return [x.strip() for x in entry if isinstance(x, str) and x.strip()]
+    if isinstance(entry, Mapping):
+        m = entry.get("model")
+        if isinstance(m, str) and m.strip():
+            return [m.strip()]
+        if isinstance(m, list):
+            return [x.strip() for x in m if isinstance(x, str) and x.strip()]
+    return []
+
+def parse_candidate(spec: str) -> tuple[str, str, str, str]:
+    raw, reasoning = spec.strip(), ""
+    if ":" in raw:
+        head, tail = raw.rsplit(":", 1)
+        tok = tail.strip().lower()
+        if tok in REASONING_TOKENS or re.fullmatch(r"budget=\d+", tok):
+            raw, reasoning = head.strip(), tok
+    if not raw:
+        return "-", "-", "-", reasoning
+    if raw.startswith("custom/") and len(parts := raw.split("/", 2)) == 3 and parts[1] and parts[2]:
+        return f"custom/{parts[1]}", raw, parts[2], reasoning
+    if "/" in raw:
+        prov, _, rest = raw.partition("/")
+        return prov, raw, rest, reasoning
+    return "-", raw, raw, reasoning
+
+def _sanitize_subagent_reasoning(value: str) -> str:
+    tok = (value or "").strip().lower()
+    return tok if tok in REASONING_TOKENS else "inherit"
+
+def _validate_manual_model(val: str) -> str | None:
+    if "~" in val:
+        return "Tilde (~) aliases are rejected by octet-subagents; use a concrete model ID"
+    ok, err = core.validate_model_id(val)
+    if not ok:
+        return err
+    prov, full_id, short_model, reason = parse_candidate(val)
+    if reason:
+        return "Omit :reasoning suffix (use ←→ on lineup to set reasoning)"
+    pid_part = prov[7:] if prov.startswith("custom/") else prov
+    if not core.PID_RE.fullmatch(pid_part) or not _API_NAME_RE.fullmatch(short_model) or not _API_NAME_RE.fullmatch(full_id):
+        return "Model ID must use safe characters [A-Za-z0-9._+:/@-]"
+    return None
+
+def _format_role_spec(model_id: str, reasoning: str) -> str:
+    _, base_id, _, _ = parse_candidate(model_id)
+    mid = model_id.strip() if base_id == "-" else base_id
+    r = reasoning.strip().lower()
+    return f"{mid}:{r}" if r and r not in ("default", "inherit") else mid
+
+def _update_role_chain(entry: object, chain: list[str]) -> object:
+    if isinstance(entry, Mapping):
+        out = dict(entry)
+        out["model"] = chain[0] if len(chain) == 1 else chain
+        out.pop("reasoning", None)
+        return out
+    return chain[0] if len(chain) == 1 else chain
+
+def _cycle_role_reasoning(entry: object, active_idx: int, opts: Sequence[str], step: int) -> object:
+    chain = _extract_candidates(entry)
+    if not chain:
+        return entry
+    ti = max(0, min(active_idx, len(chain) - 1))
+    def_r = str(entry.get("reasoning") or "").strip().lower() if isinstance(entry, Mapping) else ""
+    _, full_id, _, cur_r = parse_candidate(chain[ti])
+    cur_tok = "" if (cur_r or def_r) in ("default", "inherit") else (cur_r or def_r)
+    nxt = opts[((opts.index(cur_tok) if cur_tok in opts else 0) + step) % len(opts)]
+    if def_r:
+        chain = [
+            c if (i == ti or parse_candidate(c)[3]) else _format_role_spec(parse_candidate(c)[1], def_r)
+            for i, c in enumerate(chain)
+        ]
+    chain[ti] = _format_role_spec(full_id, nxt)
+    return _update_role_chain(entry, chain)
+
+def resolve_role(
+    role: str, entry: object, auth: Mapping[str, str], *, avoid_families: Collection[str] = (),
+) -> dict:
+    cands = _extract_candidates(entry)
+    def_r, prof_ov, tools_ov = "", None, None
+    if isinstance(entry, Mapping):
+        def_r = str(entry.get("reasoning") or "").strip().lower()
+        if isinstance(entry.get("profile"), str) and entry["profile"].strip():
+            prof_ov = entry["profile"].strip()
+        if isinstance(entry.get("tools"), list) and entry["tools"]:
+            tools_ov = [str(t) for t in entry["tools"] if isinstance(t, str)]
+    parsed = [parse_candidate(c) for c in cands]
+    ready_idxs = [i for i, (prov, *_) in enumerate(parsed) if prov == "-" or prov in auth]
+    avoid = {f for f in avoid_families if f not in ("", "-")}
+    if ready_idxs:
+        idx = next((i for i in ready_idxs if core.model_family(parsed[i][1]) not in avoid), ready_idxs[0]) if avoid else ready_idxs[0]
+        ok = True
+    else:
+        idx, ok = 0, False
+    prov, octet_model, short_model, reason = parsed[idx] if parsed else ("-", "-", "-", "")
+    prof_def, tools_def = ROLE_META.get(role, ("explore", ["read", "bash"]))
+    return {
+        "role": role, "provider": prov, "auth": auth.get(prov, "") if prov != "-" else "",
+        "octet_model": octet_model, "model": short_model, "reasoning": reason or def_r or "default",
+        "family": core.model_family(octet_model), "fallbacks": max(0, len(parsed) - 1),
+        "fallback_index": idx, "ready": ok if parsed else True,
+        "profile": prof_ov or prof_def, "tools": tools_ov or list(tools_def),
+    }
+
+def _resolve_preset_roles(pcfg: Mapping[str, object], auth_map: Mapping[str, str]) -> tuple[dict, list[dict]]:
+    lead = resolve_role("lead", pcfg.get("lead"), auth_map)
+    by_role = {r: resolve_role(r, pcfg.get(r), auth_map) for r in ("explorer", "analyst", "implementer")}
+    avoid = {f for f in (lead["family"], by_role["implementer"]["family"]) if f not in ("", "-")}
+    by_role["reviewer"] = resolve_role("reviewer", pcfg.get("reviewer"), auth_map, avoid_families=avoid)
+    return lead, [by_role[r] for r in TEAM_ROLES]
+
+def check_cross_family(lead: dict, team: list[dict]) -> tuple[bool, str]:
+    return core.check_cross_family(lead, team)
+
+def _resolve_git_workspace(cwd: Path) -> str:
+    home, cur = Path.home().resolve(), cwd.resolve()
+    for folder in (cur, *cur.parents):
+        if folder == home:
+            break
+        if (folder / ".git").exists():
+            return str(folder)
+    return str(cur)
+
+def _extract_jsonl_title(path: Path) -> tuple[str, str]:
+    title, model, read_bytes = "", "", 0
+    with suppress(OSError), path.open("r", encoding="utf-8", errors="replace") as fh:
+        for i, line in enumerate(fh):
+            read_bytes += len(line)
+            if i >= 120 or read_bytes > 65536:
+                break
+            with suppress(Exception):
+                if not isinstance(rec := json.loads(line), Mapping):
+                    continue
+                if not title and isinstance(meta := rec.get("metadata"), Mapping) and isinstance(meta.get("display_text"), str):
+                    title = meta["display_text"].strip()
+                val = rec.get("value") if isinstance(rec.get("value"), Mapping) else rec
+                if not model and isinstance(val.get("model"), str):
+                    model = val["model"].strip()
+                uobj = val.get("User") if isinstance(val.get("User"), Mapping) else (
+                    val.get("message", {}).get("User") if isinstance(val.get("message"), Mapping) else None
+                )
+                if not title and isinstance(uobj, Mapping) and isinstance(uobj.get("content"), list):
+                    title = next((p["Text"].strip() for p in uobj["content"] if isinstance(p, Mapping) and isinstance(p.get("Text"), str) and p["Text"].strip()), "")
+                if not title and val.get("role") == "user" and isinstance(val.get("content"), str):
+                    title = val["content"].strip()
+                if title and model:
+                    break
+    return " ".join(title.split())[:80], model
+
+def list_octet_sessions(ohome: Path, cwd: Path, limit: int = 20, now: float | None = None) -> list[dict]:
+    if not (root := ohome / "sessions").is_dir():
+        return []
+    cwd_matches, items, ws_dirs = {str(cwd), str(cwd.resolve()), _resolve_git_workspace(cwd)}, [], []
+    with suppress(OSError):
+        ws_dirs = [p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")]
+    for ws_dir in ws_dirs:
+        ws_path, catalog, excluded, jsonl_map = "", {}, set(), {}
+        if (marker := ws_dir / ".workspace").is_file():
+            with suppress(OSError):
+                ws_path = next((ln.strip() for ln in marker.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()), "")
+        if (conn := core.open_ro_sqlite(ws_dir / ".catalog" / "sessions-v1.sqlite3")) is not None:
+            with suppress(sqlite3.Error):
+                for sid, st, mod_ns, title, cmodel in conn.execute("SELECT id, status, modified_ns, title, configured_model FROM sessions"):
+                    if isinstance(sid, str) and sid:
+                        if st != 0:
+                            excluded.add(sid)
+                        else:
+                            catalog[sid] = (float(mod_ns) / 1e9 if mod_ns else 0.0, str(title or "").strip(), str(cmodel or "").strip())
+            conn.close()
+        with suppress(OSError):
+            jsonl_map = {p.stem: p for p in ws_dir.iterdir() if p.suffix == ".jsonl" and p.is_file() and not p.name.startswith(".")}
+        for sid in (set(catalog) | set(jsonl_map)) - excluded:
+            meta: dict = {}
+            if (mp := ws_dir / ".metadata" / f"{sid}.json").is_file():
+                with suppress(Exception):
+                    if mp.stat().st_size <= 65536 and isinstance(ld := json.loads(mp.read_text(encoding="utf-8")), dict):
+                        meta = ld
+            if meta.get("archived") or meta.get("trashed_at_ms") is not None:
+                continue
+            cat_ts, cat_title, cat_model = catalog.get(sid, (0.0, "", ""))
+            jpath, file_ts = jsonl_map.get(sid), 0.0
+            if jpath is not None:
+                with suppress(OSError):
+                    file_ts = jpath.stat().st_mtime
+            updated, title, model = max(cat_ts, file_ts), str(meta.get("name") or "").strip() or cat_title, cat_model
+            if (not title or not model) and jpath is not None:
+                jt, jm = _extract_jsonl_title(jpath)
+                title, model = title or jt, model or jm
+            items.append({
+                "id": sid, "title": title or sid[:12], "workspace": ws_path, "model": model,
+                "updated": updated, "age": fmt_age(updated, now), "in_cwd": bool(ws_path) and ws_path in cwd_matches,
+            })
+    items.sort(key=lambda s: (1 if s["in_cwd"] else 0, s["updated"]), reverse=True)
+    return items[:limit]
+
+def _installed_extensions(ohome: Path) -> set[str]:
+    found: set[str] = set()
+    if (ext_dir := ohome / "extensions").is_dir():
+        with suppress(OSError):
+            found.update(p.name for p in ext_dir.iterdir() if p.is_dir() and (p / "extension.toml").is_file())
+    lu_dir = repo_root() / "extensions" / "occams-lineup"
+    if (lu_dir / "extension.toml").is_file() and (lu_dir / "occams-lineup").is_file() and os.access(lu_dir / "occams-lineup", os.X_OK):
+        found.add("occams-lineup")
+    return found
+
+def _parse_toml_disabled_extensions(path: Path) -> tuple[bool, list[str], str | None]:
+    raw = path.read_text(encoding="utf-8")
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(raw)
+        except Exception as exc:
+            return False, [], str(exc)
+        dis = data.get("disabled_extensions", [])
+        return True, ([str(x) for x in dis if isinstance(x, str)] if isinstance(dis, list) else []), None
+    top_lines: list[str] = []
+    for line in raw.splitlines():
+        if re.match(r"^\s*\[", line):
+            break
+        top_lines.append(re.sub(r'("(?:\\.|[^"\\])*"|\'[^\']*\')|#.*$', lambda m: m.group(1) or "", line))
+    m = re.search(r"^\s*disabled_extensions\s*=\s*\[([^\]]*)\]", "\n".join(top_lines), re.MULTILINE)
+    return True, ([a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', m.group(1))] if m else []), None
+
+def build_card_data(
+    cdir: Path, cwd: Path, env: Mapping[str, str], ohome: Path, preset: str | None = None,
+    solo: bool = False, trust: bool = False, mcp: bool = False, voice: bool = False,
+    sec_env: Path | None = None, *, probe_local: bool = False,
+) -> dict:
+    g_path, p_path = presets_path(cdir), find_project_presets(cwd)
+    mp = core.load_merged_presets(g_path, p_path, preset=preset, solo=solo, missing_label="presets")
+    blockers = ([] if shutil.which("octet") else ["octet binary not found on PATH"]) + mp["blockers"]
+    notes, presets, selected = list(mp["notes"]), mp["presets"], mp["selected"]
+    auth_map, custom_urls = detect_provider_info(env, ohome)
+    pcfg = presets.get(selected, {}) if isinstance(presets.get(selected), Mapping) else {}
+    lead, team = (None, []) if solo else _resolve_preset_roles(pcfg, auth_map)
+    roles_all = [r for r in (lead, *team) if r]
+    unverified = [] if solo else list(dict.fromkeys(r["provider"] for r in roles_all if not r["ready"] and r["provider"] not in ("-", "")))
+    cross_ok, review_note = (True, "") if solo else check_cross_family(lead or {}, team)
+    strata_lines, s_notes = _eval_strata(roles_all, custom_urls) if probe_local and not solo else ([], [])
+    notes.extend(s_notes)
+    exts = _installed_extensions(ohome)
+    if not solo and "octet-subagents" not in exts:
+        notes.append("octet-subagents not installed in ~/.octet/extensions/")
+    if not solo and not cross_ok:
+        notes.append(review_note)
+    if not solo and unverified:
+        notes.append(f"Unverified providers: {', '.join(unverified)} (press a for auth)")
+    if (sec := sec_env or secrets_env_path()).exists() and (sec.stat().st_mode & 0o077) != 0:
+        notes.append(f"{sec} mode {sec.stat().st_mode & 0o777:04o} (expected 0600)")
+    paid = not solo and any(r.get("auth") == "api$" for r in roles_all)
+    has_ws = (cwd / "AGENTS.md").is_file() or (cwd / ".agents" / "skills").is_dir() or (cwd / ".octet").is_dir()
+    return {
+        "solo": solo, "preset": selected, "presets": mp["names"], "global_default": mp["global_default"],
+        "project_presets": p_path, "project_preset": mp["project_preset"], "lead": lead, "team": team,
+        "cross_family": cross_ok, "review_note": review_note, "strata": strata_lines, "exts": exts,
+        "trust": trust, "has_ws_files": has_ws, "mcp": mcp, "voice": voice, "cwd": cwd,
+        "status": "blocked" if blockers else ("attention" if notes else "ready"),
+        "blockers": blockers, "notes": notes, "notices": ["Note: uses pay-per-token API (api$)"] if paid else [],
+    }
+
+def build_lineup_payload(card: dict) -> dict:
+    lead = card["lead"] or {}
+    lead_model, lead_prov = str(lead.get("octet_model") or "").strip(), str(lead.get("provider") or "").strip()
+    roles_out: dict[str, dict] = {}
+    for r in card["team"]:
+        raw_model = str(r.get("octet_model") or "").strip()
+        if not raw_model or raw_model == "-":
+            continue
+        raw_prov = str(r.get("provider") or "").strip()
+        roles_out[r["role"]] = {
+            "provider": "inherit" if raw_prov in ("", "-") else raw_prov, "auth": r.get("auth", ""),
+            "model": raw_model, "reasoning": _sanitize_subagent_reasoning(str(r.get("reasoning") or "")),
+            "profile": r["profile"], "tools": list(r["tools"]), "fallbacks": r["fallbacks"], "ready": r["ready"],
+        }
+    return {
+        "preset": card["preset"], "mode": "solo" if card["solo"] else "team",
+        "lead": {
+            "provider": "inherit" if lead_prov in ("", "-") else lead_prov, "auth": lead.get("auth", ""),
+            "model": "inherit" if lead_model in ("", "-") else lead_model,
+            "reasoning": _sanitize_subagent_reasoning(str(lead.get("reasoning") or "")),
+            "fallbacks": int(lead.get("fallbacks") or 0), "ready": bool(lead.get("ready", True)),
+        },
+        "roles": roles_out, "cross_family": card["cross_family"], "review_note": card["review_note"],
+    }
+
+def encode_lineup_payload(card: dict) -> str:
+    payload = build_lineup_payload(card)
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    if len(raw.encode("utf-8")) > MAX_LINEUP_JSON_BYTES and payload.get("review_note"):
+        payload["review_note"] = str(payload["review_note"])[:80]
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    if (size := len(raw.encode("utf-8"))) > MAX_LINEUP_JSON_BYTES:
+        raise ValueError(f"lineup payload ({size} bytes) exceeds Octet {MAX_LINEUP_JSON_BYTES}-byte CLI flag limit")
+    return raw
+
+def render_lineup_lines(card: dict) -> list[str]:
+    folder = str(card["cwd"]) + (" (project preset)" if card["project_presets"] else "")
+    trust_s = "trusted (--workspace-trusted)" if card["trust"] else (
+        "untrusted · AGENTS.md/.agents present (press t)" if card["has_ws_files"] else "untrusted (press t to trust)"
+    )
+    if card["solo"]:
+        lines = ["Mode     Solo (native Octet, --no-extensions)", "Lead     Native Octet default", f"Trust    {trust_s}", "", f"Folder   {folder}"]
+    else:
+        lead = card["lead"] or {}
+        fb = f" (+{lead['fallbacks']})" if lead.get("fallbacks") else ""
+        mark = f" · {core.role_mark(lead)}" if lead.get("provider", "-") != "-" else ""
+        lead_s = f"{lead.get('model', '-')} · {lead.get('reasoning', 'default')} · {core.fmt_provider(lead)}{fb}{mark}"
+        lines = ["Mode     Team (octet-subagents + occams-lineup)", f"Lead     {lead_s}", ""]
+        rows = [(r["role"], r["model"] + (f" (+{r['fallbacks']})" if r["fallbacks"] else ""), r["reasoning"],
+                 f"{core.fmt_provider(r)} {core.role_mark(r)}" if r["provider"] != "-" else "-") for r in card["team"]]
+        lines.extend(core.fmt_table([("ROLE", "MODEL", "REASON", "PROVIDER"), *rows]))
+        exts = card["exts"]
+        mcp_s = f"{'on' if card['mcp'] else 'off'}{'' if 'octet-mcp' in exts else ' (missing)'}"
+        voice_s = f"{'on' if card['voice'] else 'off'}{'' if 'octet-voice' in exts else ' (missing)'}"
+        ext_s = f"subagents {'✓' if 'octet-subagents' in exts else '!'} · lineup ✓ · mcp {mcp_s} · voice {voice_s}"
+        lines.extend(["", f"Review   {'✓ ' if card['cross_family'] else '! '}{card['review_note']}"])
+        lines.extend(f"Strata   {sl}" for sl in card.get("strata", ()))
+        lines.extend([f"Ext      {ext_s}", f"Trust    {trust_s}", f"Folder   {folder}"])
+    tail = [*(f"✗ {b}" for b in card["blockers"]), *(f"! {n}" for n in card["notes"]), *card.get("notices", ())]
+    return [*lines, "", *tail] if tail else lines
+
+def discover_models(cdir: Path, env: Mapping[str, str], ohome: Path) -> list[dict]:
+    auth_map, cat = detect_provider_info(env, ohome)[0], {}
+    if (oct_bin := shutil.which("octet")) is not None:
+        with suppress(Exception):
+            p = subprocess.run([oct_bin, "--offline", "--list-models"], capture_output=True, text=True, timeout=10, env=dict(env))
+            if p.returncode == 0:
+                for ln in p.stdout.splitlines():
+                    parts = ln.split("\t")
+                    if len(parts) < 2 or parts[0].strip().upper() == "PROVIDER" or parts[0].startswith("---"):
+                        continue
+                    raw_prov, raw_model = parts[0].strip(), parts[1].strip()
+                    if not raw_model or "~" in raw_model:
+                        continue
+                    if raw_model.startswith("custom/") and len(raw_model.split("/", 2)) == 3:
+                        mid, prov = raw_model, "/".join(raw_model.split("/", 2)[:2])
+                    elif "/" in raw_model:
+                        mid, prov = raw_model, raw_model.partition("/")[0]
+                    else:
+                        prov = f"custom/{m_ep.group(1)}" if (m_ep := _CUSTOM_EP_RE.match(raw_prov)) else raw_prov
+                        mid = f"{prov}/{raw_model}"
+                    ctx = int(parts[2]) if len(parts) > 2 and parts[2].strip().isdigit() else 0
+                    det = [f"{ctx // 1000}k" if ctx >= 1000 else ""]
+                    if len(parts) > 4 and parts[4].strip().lower() == "true":
+                        det.append("think")
+                    if len(parts) > 5 and parts[5].strip().lower() == "true":
+                        det.append("img")
+                    cat[mid] = {"id": mid, "provider": prov, "detail": " · ".join(x for x in det if x)}
+    for m in load_custom_models(ohome):
+        mid, ctx, rvals = f"custom/{m['pid']}/{m['api_name']}", m["context_window"], m.get("reasoning_values")
+        if isinstance(rvals, list) and rvals:
+            mapped = ["off" if str(v).lower() == "none" else str(v).lower() for v in rvals if isinstance(v, str)]
+            v_opts = tuple(dict.fromkeys(["", *(v for v in mapped if v in REASONING_TOKENS)]))
+        else:
+            v_opts = DEFAULT_REASONING
+        det = " · ".join(x for x in (f"{ctx // 1000}k" if ctx >= 1000 else "", m["display_name"]) if x)
+        cat[mid] = {"id": mid, "provider": f"custom/{m['pid']}", "detail": det, "variants": v_opts}
+    for pfile in (presets_path(cdir), find_project_presets(Path.cwd())):
+        if pfile and pfile.is_file():
+            presets = core.read_jsonc_obj(pfile)[0].get("presets") or {}
+            for pcfg in presets.values() if isinstance(presets, Mapping) else ():
+                for ent in pcfg.values() if isinstance(pcfg, Mapping) else ():
+                    for cand in _extract_candidates(ent):
+                        prov, full_id, _, _ = parse_candidate(cand)
+                        if full_id != "-" and "~" not in full_id:
+                            cat.setdefault(full_id, {"id": full_id, "provider": prov})
+    items = [
+        {"id": mid, "provider": ent["provider"], "badge": auth_map.get(ent["provider"], ""),
+         "ready": ent["provider"] in auth_map, "detail": ent.get("detail", ""), "variants": ent.get("variants", DEFAULT_REASONING)}
+        for mid, ent in sorted(cat.items())
+    ]
+    items.sort(key=lambda x: (0 if x["ready"] else 1, x["id"]))
+    return items
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def _perm_check(path: Path) -> tuple[str, str]:
+    mp = path.stat().st_mode & 0o777
+    return ("ok" if (mp & 0o077) == 0 else "warn", f"{path} mode {mp:04o}")
+
+def collect_doctor_checks(
+    cdir: Path | None = None, ohome: Path | None = None, sec_env: Path | None = None, env: Mapping[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    cdir, ohome, sec_env = cdir or cfg_dir(), ohome or octet_home(), sec_env or secrets_env_path()
+    run_env = dict(os.environ if env is None else env)
+    if env is None:
+        load_secrets(sec_env, run_env)
+        apply_env_aliases(run_env)
+    checks: list[tuple[str, str]] = []
+    if not (oct_bin := shutil.which("octet")):
+        checks.append(("fail", "octet binary not found on PATH"))
+    else:
+        p = subprocess.run([oct_bin, "--version"], capture_output=True, text=True)
+        ver = (p.stdout or p.stderr).strip()
+        m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
+        ok_v = p.returncode == 0 and m is not None and (int(m.group(1)), int(m.group(2))) >= (0, 10)
+        checks.append(("ok" if ok_v else "fail", ver if ver.startswith("octet") else f"octet {ver or 'error'}"))
+    src_a, dst_a = Path.home() / ".agents" / "AGENTS.md", ohome / "AGENTS.md"
+    checks.append(("ok" if src_a.is_file() else "fail", f"{src_a} {'present' if src_a.is_file() else 'missing'}"))
+    if not dst_a.exists() and not dst_a.is_symlink():
+        checks.append(("fail", f"{dst_a} missing (run occams-agentic bootstrap.sh --update)"))
+    elif dst_a.is_symlink():
+        checks.append(("fail", f"{dst_a} is a symlink (Octet requires a regular file; run occams-agentic bootstrap.sh --update)"))
+    elif src_a.is_file():
+        same = _sha256(src_a) == _sha256(dst_a)
+        checks.append(("ok" if same else "warn", f"{dst_a} regular file ({'in sync' if same else 'SHA-256 drift vs ~/.agents/AGENTS.md; run occams-agentic bootstrap.sh --update'})"))
+    else:
+        checks.append(("ok", f"{dst_a} regular file"))
+    cfg_toml = ohome / "config.toml"
+    if not cfg_toml.exists() and not cfg_toml.is_symlink():
+        checks.append(("warn", f"{cfg_toml} missing (run install.sh oct)"))
+    elif cfg_toml.is_symlink():
+        checks.append(("fail", f"{cfg_toml} is a symlink (Octet requires a regular file)"))
+    else:
+        ok_t, dis, err = _parse_toml_disabled_extensions(cfg_toml)
+        if not ok_t:
+            checks.append(("fail", f"{cfg_toml}: invalid TOML ({err})"))
+        elif core_dis := [e for e in ("octet-subagents", "occams-lineup") if e in dis]:
+            checks.append(("fail", f"{cfg_toml}: disabled_extensions blocks {', '.join(core_dis)} (outranks OCTET_EXTENSIONS)"))
+        elif opt_dis := [e for e in ("octet-mcp", "octet-voice") if e in dis]:
+            checks.append(("warn", f"{cfg_toml}: disabled_extensions blocks optional {', '.join(opt_dis)}"))
+        else:
+            checks.append(("ok", f"{cfg_toml} regular file (no extension conflicts)"))
+    if (cj := custom_json_path(ohome)).exists() or cj.is_symlink():
+        if cj.is_symlink():
+            checks.append(("fail", f"{cj} is a symlink (must be regular 0600)"))
+        else:
+            st, errs = cj.stat(), []
+            if (mp := st.st_mode & 0o777) != 0o600:
+                errs.append(f"mode {mp:04o} != 0600")
+            if st.st_nlink > 1:
+                errs.append(f"nlink {st.st_nlink} > 1 (hardlinked)")
+            try:
+                json.loads(cj.read_text(encoding="utf-8"))
+            except Exception as exc:
+                errs.append(f"invalid JSON ({exc})")
+            checks.append(("fail" if errs else "ok", f"{cj} ({'; '.join(errs) if errs else 'regular 0600, nlink=1'})"))
+    exts = _installed_extensions(ohome)
+    checks.extend([
+        ("ok" if "occams-lineup" in exts else "fail", f"bundled occams-lineup extension {'ready' if 'occams-lineup' in exts else 'missing or non-executable'}"),
+        ("ok" if "octet-subagents" in exts else "warn", f"octet-subagents {'installed' if 'octet-subagents' in exts else 'not installed in ~/.octet/extensions/'}"),
+        ("ok", f"optional extensions installed: {', '.join(e for e in ('octet-mcp', 'octet-voice') if e in exts) or 'none'}"),
+    ])
+    if (mj := ohome / "mcp.json").exists() or mj.is_symlink():
+        checks.append(("fail", f"{mj} is a symlink") if mj.is_symlink() else _perm_check(mj))
+    if not (pp := presets_path(cdir)).exists():
+        checks.append(("fail", f"{pp} missing"))
+    else:
+        pd, pe = core.read_jsonc_obj(pp)
+        if pe:
+            checks.append(("fail", f"{pp}: {pe}"))
+        elif not isinstance(pd.get("presets"), dict) or pd.get("preset") not in pd["presets"]:
+            checks.append(("fail", f"{pp}: missing valid default preset"))
+        else:
+            checks.append(("ok", f"{pp.name} parsed ({len(pd['presets'])} presets, default: {pd['preset']})"))
+    if sec_env.exists():
+        checks.append(_perm_check(sec_env))
+    if oct_bin:
+        dp = subprocess.run([oct_bin, "--offline", "doctor"], capture_output=True, text=True, env=run_env)
+        first = ((dp.stdout or dp.stderr).strip().splitlines() or [""])[0].strip()
+        checks.append(("ok" if dp.returncode == 0 else "fail", f"octet --offline doctor: {first or ('ok' if dp.returncode == 0 else f'exit {dp.returncode}')}"))
+    return checks
+
+def cmd_doctor(env: Mapping[str, str] | None = None) -> int:
+    return core.print_doctor(collect_doctor_checks(env=env))
+
+def cmd_presets(env: Mapping[str, str]) -> int:
+    if not (path := presets_path(cfg_dir())).exists():
+        return _die(f"error: presets not found: {path}", 1)
+    data, err = core.read_jsonc_obj(path)
+    if err:
+        return _die(f"error: {err}", 1)
+    active, presets = data.get("preset", ""), data.get("presets", {})
+    if not isinstance(presets, dict) or not presets:
+        return _die("No presets configured.", 1)
+    auth_map, rows = detect_provider_auth(env, octet_home()), [("PRESET", *(r.upper() for r in ROLES), "REVIEW")]
+
+    def _fmt(r: dict) -> str:
+        rs = f":{r['reasoning']}" if r["reasoning"] not in ("", "default") else ""
+        tag, mark = (f" ({r['auth']})" if r.get("auth") else ""), ("" if r["ready"] else " !")
+        fb = f" (+{r['fallbacks']})" if r["fallbacks"] else ""
+        return f"{r['octet_model']}{rs}{tag}{mark}{fb}"
+
+    for name, cfg in presets.items():
+        if isinstance(cfg, Mapping):
+            lead, team = _resolve_preset_roles(cfg, auth_map)
+            rows.append((f"{'*' if name == active else ' '} {name}", _fmt(lead), *(_fmt(r) for r in team), "cross" if check_cross_family(lead, team)[0] else "same!"))
+    for ln in core.fmt_table(rows, sep=True):
+        print(ln)
+    return 0
+
+def cmd_use(name: str) -> int:
+    ok, msg = set_default_preset(cfg_dir(), name)
+    if ok:
+        print(f"Default preset set to: {msg}")
+        return 0
+    return _die(f"error: {msg}", 1)
+
+def _is_headless_env(env: Mapping[str, str]) -> bool:
+    if any(env.get(k) for k in ("SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT")):
+        return True
+    return sys.platform.startswith("linux") and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY")
+
+def _run_tui(cdir: Path, cwd: Path, env: Mapping[str, str], ohome: Path, sec_env: Path) -> dict:
+    try:
+        import tui
+    except Exception:
+        return {"action": "fallback"}
+    if tui.curses is None:
+        return {"action": "fallback"}
+    cache: dict[str, list[dict]] = {}
+
+    def get_models(ui: tui.Frame, force: bool = False) -> list[dict]:
+        if force or "models" not in cache:
+            ui.status_bar("Discovering models via octet --offline --list-models...")
+            cache["models"] = discover_models(cdir, env, ohome)
+        return cache["models"]
+
+    def _screen_auth(ui: tui.Frame) -> None:
+        msg, lst = "", tui.List([], header=("TYPE", "PROVIDER", "STATUS", "DETAILS"))
+        keys = [("Enter", "login / info"), ("X", "logout"), ("r", "refresh"), ("/", "filter"), ("Esc", "back")]
+        while True:
+            amap, items_meta, rows = detect_provider_auth(env, ohome), [], []
+            for slug, label, pid, _tier in OAUTH_LOGIN_PROVIDERS:
+                status = f"✓ signed in ({amap[pid]})" if pid in amap else "not signed in"
+                rows.append(("oauth", slug, status, f"{label} · {'--headless' if _is_headless_env(env) else 'browser'}"))
+                items_meta.append(("oauth", slug, pid, f"octet --login {slug}"))
+            for pid, env_vars in ENV_AUTH_SUMMARY:
+                tier = amap.get(pid) or _classify_builtin(pid)
+                rows.append(("env", pid, f"✓ ready ({tier})" if pid in amap else f"missing ({tier})", " / ".join(env_vars)))
+                items_meta.append(("env", pid, pid, ", ".join(env_vars)))
+            for cpid, akind, avar in sorted({(m["pid"], m["auth_kind"], m["auth_var"]) for m in load_custom_models(ohome)}):
+                key = f"custom/{cpid}"
+                status = f"✓ ready ({amap[key]})" if key in amap else f"missing {avar}"
+                rows.append(("custom", key, status, "auth: none" if akind == "none" else f"env: {avar}"))
+                items_meta.append(("custom", key, key, avar or "none"))
+            lst.set_rows(rows)
+            ready_n = sum(1 for r in rows if r[2].startswith("✓"))
+            w, h = ui.chrome(f"oct {VERSION} · Auth & Credentials", f"{ready_n}/{len(rows)} ready", 0, keys, message=msg)
+            if h > 0:
+                lst.draw(ui.win, ui.py + 2, ui.px, w, h, row_attr=lambda rid, _s: ui.color("ok") if rows[rid][2].startswith("✓") else tui.A_DIM)
+                ui.win.refresh()
+            k, msg = ui.read_safe(h), ""
+            if h == 0:
+                if k in ("Esc", "q"):
+                    cache.pop("models", None)
+                    return
+                continue
+            if lst.editing:
+                lst.handle(k)
+                continue
+            if k in ("Esc", "q"):
+                cache.pop("models", None)
+                return
+            if k == "r":
+                cache.pop("models", None)
+                msg = "✓ Refreshed credential status"
+            elif k == "Enter" and lst.selected is not None:
+                kind, slug, pid, hint = items_meta[lst.selected]
+                if kind == "oauth":
+                    if not (oct_bin := shutil.which("octet")):
+                        msg = "✗ octet binary not found on PATH"
+                    else:
+                        cmd = [oct_bin, "--login", slug, *(["--headless"] if _is_headless_env(env) else [])]
+                        with tui.suspended(prompt_return=True), suppress(KeyboardInterrupt, OSError):
+                            subprocess.run(cmd, env=dict(env))
+                        cache.pop("models", None)
+                        msg = f"✓ Completed login handoff for {slug}"
+                elif kind == "env":
+                    ui.notice(f"Env Key · {slug}", f"Export {hint} in {sec_env} (mode 0600) or your shell environment.")
+                else:
+                    ui.notice(f"Custom Provider · {slug}", f"Managed in {custom_json_path(ohome)} (press M on Launch Card). Auth: {hint}.")
+            elif k == "X" and lst.selected is not None:
+                kind, slug, pid, _ = items_meta[lst.selected]
+                if kind != "oauth":
+                    msg = "! Logout applies to OAuth providers only"
+                elif pid not in amap:
+                    msg = f"! {slug} is not signed in"
+                elif ui.confirm("Logout Provider", f"Run `octet --logout {slug}`?", "Logout") and (oct_bin := shutil.which("octet")):
+                    with tui.suspended(prompt_return=True), suppress(KeyboardInterrupt, OSError):
+                        subprocess.run([oct_bin, "--logout", slug], env=dict(env))
+                    cache.pop("models", None)
+                    msg = f"✓ Logged out of {slug}"
+            else:
+                lst.handle(k)
+
+    def _screen_sessions(ui: tui.Frame) -> tuple[str, str] | None:
+        items = list_octet_sessions(ohome, cwd, limit=25)
+        rows = [(s["age"], s["title"], ("* " if s["in_cwd"] else "  ") + (core.shorten_home(s["workspace"]) if s["workspace"] else "-")) for s in items]
+        lst = tui.List(rows, header=("AGE", "TITLE", "WORKSPACE"), empty="No Octet sessions found in ~/.octet/sessions/.")
+        keys = [("Enter", "resume"), ("/", "filter"), ("j/k", "move"), ("Esc", "back")]
+        sel = lst.select(ui, f"oct {VERSION} · Sessions ({len(items)})", f"* {cwd.name or str(cwd)}", keys)
+        return (items[sel]["id"], items[sel]["workspace"]) if sel is not None else None
+
+    def _screen_fallbacks(ui: tui.Frame, role: str, entry: object) -> tuple[bool, object]:
+        def _rows(items: list) -> list[tuple[str, str, str]]:
+            amap = detect_provider_auth(env, ohome)
+            out = []
+            for i, spec in enumerate(items):
+                prov, full_id, _, reason = parse_candidate(spec)
+                out.append((f"[{i}]" + (" primary" if i == 0 else ""), f"{full_id}:{reason}" if reason else full_id,
+                            f"{prov} ({amap[prov]}) ✓" if prov in amap else f"{prov} !"))
+            return out
+
+        def _add(items: list) -> object | None:
+            pk = tui.Picker(
+                get_models(ui), on_refresh=lambda: get_models(ui, True),
+                manual_validator=_validate_manual_model, variant_label="reason",
+            )
+            if (picked := pk.run(ui, f"Add Fallback · {role}")) and picked[0]:
+                if picked[0] not in [parse_candidate(c)[1] for c in items]:
+                    return _format_role_spec(picked[0], picked[1])
+            return None
+
+        changed, chain = tui.edit_chain(
+            ui, f"oct {VERSION} · Fallbacks · {role}", _extract_candidates(entry), render_rows=_rows, on_add=_add,
+        )
+        return (changed, _update_role_chain(entry, chain) if (changed and chain) else entry)
+
+    def _screen_edit_lineup(ui: tui.Frame, preset: str) -> str | None:
+        tpath, scope, pcfg, err = core.resolve_preset_target(presets_path(cdir), find_project_presets(cwd), preset)
+        if err or tpath is None or pcfg is None:
+            ui.notice("Edit Lineup", err or f"Preset '{preset}' not found")
+            return preset
+        box: dict[str, object] = {"pcfg": pcfg, "res": []}
+
+        def _check_size(name: str, cfg: dict) -> str | None:
+            lead_r, team_r = _resolve_preset_roles(cfg, detect_provider_auth(env, ohome))
+            cok, rnote = check_cross_family(lead_r, team_r)
+            try:
+                encode_lineup_payload({"solo": False, "preset": name, "lead": lead_r, "team": team_r, "cross_family": cok, "review_note": rnote})
+                return None
+            except ValueError as exc:
+                return str(exc)
+
+        def _render():
+            lead_r, team_r = _resolve_preset_roles(box["pcfg"], detect_provider_auth(env, ohome))
+            res = [lead_r, *team_r]
+            box["res"] = res
+            cok, rnote = check_cross_family(lead_r, team_r)
+            unready = sorted({r["provider"] for r in res if not r["ready"] and r["provider"] != "-"})
+            rows = [(r["role"], r["model"] + (f" (+{r['fallbacks']})" if r["fallbacks"] else ""), r["reasoning"],
+                     f"{core.fmt_provider(r)} {'✓' if r['ready'] else '!'}" if r["provider"] != "-" else "-") for r in res]
+            return rows, cok, rnote, unready, any(r["auth"] == "api$" for r in res)
+
+        def _edit(k: str, idx: int, role: str) -> bool:
+            cfg, cr = box["pcfg"], box["res"][idx]
+            if k == "Enter":
+                pk = tui.Picker(
+                    get_models(ui), on_refresh=lambda: get_models(ui, True),
+                    manual_validator=_validate_manual_model, variant_label="reason",
+                )
+                cur_m = "" if cr["octet_model"] == "-" else cr["octet_model"]
+                cur_v = "" if cr["reasoning"] in ("default", "inherit") else cr["reasoning"]
+                if (picked := pk.run(ui, f"Pick Model · {role}", cur_m, cur_v)) and picked[0]:
+                    spec = _format_role_spec(picked[0], picked[1])
+                    old_chain = _extract_candidates(cfg.get(role))
+                    rest = [c for c in old_chain[1:] if parse_candidate(c)[1] != picked[0]] if len(old_chain) > 1 else []
+                    cfg[role] = _update_role_chain(cfg.get(role), [spec, *rest])
+                    return True
+                return False
+            if k == "f":
+                changed, updated_entry = _screen_fallbacks(ui, role, cfg.get(role))
+                if changed:
+                    cfg[role] = updated_entry
+                return changed
+            opts = next((tuple(it["variants"]) for it in cache.get("models", ())
+                         if it["id"] == cr["octet_model"] and it.get("variants")), DEFAULT_REASONING)
+            cfg[role] = _cycle_role_reasoning(cfg.get(role), cr["fallback_index"], opts, -1 if k == "Left" else 1)
+            return True
+
+        def _save(new_name: str, old_name: str | None = None) -> str | None:
+            if sz_err := _check_size(new_name, box["pcfg"]):
+                return sz_err
+            try:
+                rename_preset_file(tpath, old_name, new_name, box["pcfg"]) if old_name else save_preset_edit(tpath, new_name, box["pcfg"])
+                return None
+            except Exception as exc:
+                return str(exc)
+
+        def _reload(cur_name: str) -> bool:
+            dn = core.read_jsonc_obj(tpath)[0]
+            if isinstance(dn.get("presets"), dict) and cur_name in dn["presets"]:
+                box["pcfg"] = copy.deepcopy(dn["presets"][cur_name])
+                return True
+            return False
+
+        return tui.edit_lineup(
+            ui, f"oct {VERSION}", preset, scope, tpath, ROLES, "reason", env,
+            render_fn=_render, on_edit=_edit,
+            validate_name=lambda v, allow: core.validate_preset_name(tpath, v, allow),
+            save_fn=_save, can_delete=lambda: len(core.read_jsonc_obj(tpath)[0].get("presets") or {}) > 1,
+            on_delete=lambda n: delete_preset_file(tpath, n), on_reload=_reload,
+        )
+
+    def _screen_custom_models(ui: tui.Frame) -> None:
+        cpath = custom_json_path(ohome)
+
+        def _form(init: dict | None) -> str:
+            try:
+                doc = _read_custom_doc(cpath) if cpath.is_file() else {}
+                ex_provs = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
+            except Exception as exc:
+                return f"✗ {cpath.name}: {exc}"
+            d = init or {}
+            fields = [
+                {"key": "pid", "label": "Provider ID", "value": d.get("pid", ""), "hint": "e.g. local-llm",
+                 "validator": lambda v, _: None if core.PID_RE.fullmatch(v.strip()) else "Use [A-Za-z0-9_-]"},
+                {"key": "label", "label": "Provider Label", "value": d.get("label", ""), "hint": "Display label"},
+                {"key": "api_name", "label": "Model API Name", "value": d.get("api_name", ""), "hint": "Upstream model id",
+                 "validator": lambda v, _: _validate_api_name(v)},
+                {"key": "display_name", "label": "Display Name", "value": d.get("display_name", ""), "hint": "Friendly label"},
+                {"key": "base_url", "label": "Base URL", "value": d.get("base_url", ""),
+                 "hint": "http(s)://.../v1/ (blank reuses existing)", "validator": core.make_url_validator(ex_provs)},
+                {"key": "auth_kind", "label": "Auth Kind", "value": d.get("auth_kind", "none"),
+                 "choices": ("none", "bearer_env"), "hint": "Never literal API keys"},
+                {"key": "auth_var", "label": "Auth Env Var", "value": d.get("auth_var", ""),
+                 "hint": "Required for bearer_env (e.g. Z_AI_API_KEY)",
+                 "validator": lambda v, av: validate_custom_auth(av.get("auth_kind", "none"), v)},
+                {"key": "context_window", "label": "Context Window", "value": str(d.get("context_window", 131072)), "validator": core.validate_pos_int},
+                {"key": "max_output_tokens", "label": "Max Output", "value": str(d.get("max_output_tokens", 32768)), "validator": core.validate_pos_int},
+                {"key": "vision", "label": "Vision", "value": "yes" if d.get("vision") else "no", "choices": ("no", "yes")},
+                {"key": "reasoning", "label": "Reasoning", "value": "yes" if d.get("reasoning", True) else "no", "choices": ("yes", "no")},
+            ]
+            if (vals := tui.Form(fields).run(ui, f"oct {VERSION} · {'Edit' if init else 'Add'} Custom Model", cpath.name)) is None:
+                return ""
+            try:
+                save_custom_model(
+                    cpath, vals["pid"].strip(), vals["api_name"].strip(), label=vals["label"].strip(),
+                    display_name=vals["display_name"].strip(), base_url=vals["base_url"].strip(),
+                    auth_kind=vals["auth_kind"].strip(), auth_var=vals["auth_var"].strip(),
+                    context_window=int(vals["context_window"].strip()), max_output_tokens=int(vals["max_output_tokens"].strip()),
+                    vision=vals["vision"] == "yes", reasoning=vals["reasoning"] == "yes",
+                    orig_api_name=d.get("api_name") if init and d.get("pid") == vals["pid"].strip() else None,
+                )
+                cache.pop("models", None)
+                return f"✓ Saved custom/{vals['pid'].strip()}/{vals['api_name'].strip()}"
+            except Exception as exc:
+                return f"✗ {exc}"
+
+        def _del(e: dict) -> tuple[bool, str]:
+            ref = f"custom/{e['pid']}/{e['api_name']}"
+            used = find_model_references(cdir, cwd, ref)
+            body = f"Model {ref} is referenced by: {', '.join(used)}.\n\nDelete anyway?" if used else f"Delete custom model {ref}?"
+            if not ui.confirm("Delete Custom Model", body, "Delete"):
+                return False, ""
+            try:
+                delete_custom_model(cpath, e["pid"], e["api_name"])
+                cache.pop("models", None)
+                return True, f"✓ Deleted {ref}"
+            except Exception as exc:
+                return False, f"✗ {exc}"
+
+        def _editor() -> None:
+            if not cpath.exists():
+                with suppress(OSError):
+                    _write_custom_doc(cpath, {"version": 1, "providers": {}})
+            tui.open_editor(cpath, env)
+            cache.pop("models", None)
+
+        tui.crud_list(
+            ui, lambda n: f"oct {VERSION} · Custom Models ({n})", cpath.name,
+            header=("PROVIDER", "MODEL", "NAME", "CTX", "AUTH / URL"),
+            empty="No custom models. Press a to add.", load_fn=lambda: load_custom_models(ohome),
+            row_fn=lambda e: (
+                f"custom/{e['pid']}", e["api_name"], e["display_name"], f"{e['context_window'] // 1000}k",
+                f"{e['auth_kind']}{':' + e['auth_var'] if e['auth_var'] else ''} · {e['base_url']}",
+            ),
+            on_add=lambda: _form(None), on_edit=_form, on_delete=_del, on_editor=_editor,
+        )
+
+    def _app(ui: tui.Frame) -> dict:
+        selected, solo, trust, mcp, voice, message = None, False, False, False, False, ""
+        footer = [("Enter", "launch"), ("Tab", "preset"), ("e", "edit"),
+                  ("M", "models"), ("a", "auth"), ("s", "sessions"), ("?", "help")]
+        help_items = [
+            ("Enter", "Launch Octet with selected preset and toggles"),
+            ("Tab / → / l", "Next preset"), ("Shift-Tab / ← / h", "Previous preset"),
+            ("e", "Edit lineup, reasoning, fallbacks, clone/rename/delete"),
+            ("M", "Manage custom providers & models in custom.json"),
+            ("a", "Native OAuth login handoff (codex/copilot/...) & env readiness"),
+            ("d", "Save selected preset as global default"), ("m", "Toggle Team <-> Solo"),
+            ("t", "Toggle --workspace-trusted"), ("b / v", "Toggle octet-mcp and octet-voice"),
+            ("s", "Browse & resume recent Octet sessions"), ("c", "Run Doctor checks"), ("q / Esc", "Quit"),
+        ]
+        while True:
+            card = build_card_data(cdir, cwd, env, ohome, preset=selected, solo=solo,
+                                   trust=trust, mcp=mcp, voice=voice, sec_env=sec_env, probe_local=True)
+            names, selected = card["presets"], card["preset"] or selected
+            title = tui.card_title("oct", VERSION, card)
+            w, h = ui.chrome(title, tui.STATUS_BADGES[card["status"]], 0, footer, message=message)
+            if h > 0:
+                ui.draw_card_lines(render_lineup_lines(card), w, h)
+            k, message = ui.read_safe(h), ""
+            if h == 0:
+                if k in ("q", "Esc"):
+                    return {"action": "quit"}
+                continue
+            if k in ("q", "Esc"):
+                return {"action": "quit"}
+            if k == "?":
+                ui.help_dialog(f"oct {VERSION}", help_items)
+            elif k == "Enter":
+                if card["status"] != "blocked":
+                    return {"action": "launch", "preset": None if solo else selected, "solo": solo, "trust": trust, "mcp": mcp, "voice": voice, "session": None}
+                message = f"✗ {card['blockers'][0]}" if card["blockers"] else "✗ Cannot launch"
+            elif k in ("Tab", "Right", "l", "Shift-Tab", "Left", "h") and names:
+                solo, step = False, -1 if k in ("Shift-Tab", "Left", "h") else 1
+                selected = names[(names.index(selected) + step) % len(names)] if selected in names else names[0]
+            elif k == "e":
+                if selected:
+                    selected = _screen_edit_lineup(ui, selected) or selected
+                else:
+                    message = "! No preset available to edit"
+            elif k == "M":
+                _screen_custom_models(ui)
+            elif k == "a":
+                _screen_auth(ui)
+                message = "✓ Refreshed provider auth"
+            elif k == "d":
+                if solo or not selected:
+                    message = "! Switch to Team mode (m) to set a default preset"
+                else:
+                    try:
+                        ok, info = set_default_preset(cdir, selected)
+                        message = f"✓ Default preset set to {info}" if ok else f"! {info}"
+                    except (OSError, ValueError) as exc:
+                        message = f"✗ {exc}"
+            elif k == "m":
+                solo = not solo
+            elif k == "t":
+                trust = not trust
+            elif k == "b":
+                mcp = not mcp
+            elif k == "v":
+                voice = not voice
+            elif k == "s" and (picked := _screen_sessions(ui)):
+                if card["status"] != "blocked":
+                    return {"action": "launch", "preset": None if solo else selected, "solo": solo, "trust": trust, "mcp": mcp, "voice": voice, "session": picked}
+                message = f"✗ {card['blockers'][0]}" if card["blockers"] else "✗ Cannot launch"
+            elif k == "c":
+                tui.run_checks(
+                    ui, f"oct {VERSION} · Doctor",
+                    lambda: collect_doctor_checks(cdir, ohome, sec_env, env), loading="Running Octet health checks...",
+                )
+
+    try:
+        return tui.run(_app)  # type: ignore[return-value]
+    except KeyboardInterrupt:
+        return {"action": "quit"}
+    except Exception as exc:
+        is_ce = tui.curses is not None and isinstance(exc, tui.curses.error)
+        return {"action": "fallback"} if is_ce else {"action": "quit"}
+
+def should_launch_tui(argv: list[str], env: Mapping[str, str], is_tty: bool) -> bool:
+    return not argv and is_tty and env.get("OCT_NO_TUI") != "1" and env.get("TERM", "") not in ("", "dumb")
+
+def _is_passthrough(extra_args: list[str]) -> bool:
+    pre = extra_args[: extra_args.index("--")] if "--" in extra_args else extra_args
+    if any(a in ("--login", "--logout", "--list-models") or a.startswith(("--login=", "--logout=", "--list-models=")) for a in pre):
+        return True
+    i = 0
+    while i < len(pre) and pre[i] in ("--offline", "--headless", "--plain", "--strict-config"):
+        i += 1
+    return i < len(pre) and pre[i] in OCTET_SUBCMDS
+
+def _has_flag(args: list[str], *names: str) -> bool:
+    pre = args[: args.index("--")] if "--" in args else args
+    return any(a in names or any(a.startswith(f"{n}=") for n in names) for a in pre)
+
+def plan_launch(
+    cdir: Path, cwd: Path, env: dict[str, str], ohome: Path, *, preset: str | None = None, solo: bool = False,
+    trust: bool = False, safe: bool = False, mcp: bool = False, voice: bool = False,
+    session: tuple[str, str] | None = None, extra_args: list[str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    extra = list(extra_args or [])
+    if _is_passthrough(extra):
+        return extra, env
+    if solo and preset is not None:
+        raise ValueError("--solo cannot be combined with -p/--preset")
+    args: list[str] = []
+    if solo:
+        env.pop("OCTET_EXTENSIONS", None)
+        args.append("--no-extensions")
+    else:
+        card = build_card_data(cdir, cwd, env, ohome, preset=preset, solo=False, trust=trust, mcp=mcp, voice=voice)
+        if preset is not None and preset not in card["presets"]:
+            raise ValueError(f"unknown preset '{preset}' (available: {', '.join(card['presets']) or 'none'})")
+        if card["blockers"]:
+            raise ValueError(card["blockers"][0])
+        exts = ["octet-subagents", "occams-lineup", *(["octet-mcp"] if mcp else []), *(["octet-voice"] if voice else [])]
+        env["OCTET_EXTENSIONS"] = ",".join(exts)
+        args.extend(["--extension-dir", str(repo_root() / "extensions")])
+        lead = card["lead"] or {}
+        if lead.get("octet_model") not in (None, "", "-") and not _has_flag(extra, "--model"):
+            args.extend(["--model", lead["octet_model"]])
+        if lead.get("reasoning") not in (None, "", "default", "inherit") and not _has_flag(extra, "--reasoning", "--thinking"):
+            args.extend(["--reasoning", lead["reasoning"]])
+        args.extend(["--occams-lineup-json", encode_lineup_payload(card)])
+    if trust and not _has_flag(extra, "--workspace-trusted", "--trust-workspace"):
+        args.append("--workspace-trusted")
+    if safe and not _has_flag(extra, "--safe-mode", "--safe"):
+        args.append("--safe-mode")
+    if session is not None:
+        sid, ws = session
+        if ws and not _has_flag(extra, "--workspace"):
+            args.extend(["--workspace", ws])
+        if sid and not _has_flag(extra, "--resume", "-r"):
+            args.extend(["--resume", sid])
+    return [*args, *extra], env
+
+def main(argv: list[str]) -> int:
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if argv in (["-h"], ["--help"], ["help"]):
+        print(
+            f"oct {VERSION} — Occams Octet launcher, Launch Card TUI, and lineup editor\n\nUsage:\n"
+            "  oct                                           Open Launch Card TUI (interactive TTY)\n"
+            "  oct --go | -q                                 Launch default preset immediately\n"
+            "  oct [-p|--preset <name>] [--solo] [--trust] [--safe] [--mcp|--browser] [--voice]\n"
+            "      [-c] [-r [id]] [octet args...]\n"
+            "  oct presets | use <preset> | doctor | init [args...]"
+        )
+        return 0
+    if argv in (["--version"], ["-V"]):
+        print(f"oct {VERSION}")
+        return 0
+    env, sec_env = dict(os.environ), secrets_env_path()
+    load_secrets(sec_env, env)
+    apply_env_aliases(env)
+    if argv and argv[0] in ("presets", "use", "doctor", "init"):
+        if argv[0] == "presets":
+            return cmd_presets(env)
+        if argv[0] == "doctor":
+            return cmd_doctor(env)
+        if argv[0] == "use":
+            return cmd_use(argv[1]) if len(argv) == 2 and argv[1] else _die("usage: oct use <preset>", 2)
+        script = Path.home() / ".agents" / "scripts" / "project-init.py"
+        if not script.is_file():
+            return _die(f"error: project-init script not found: {script}", 1)
+        os.execvp("python3", ["python3", str(script), *argv[1:]])
+    preset, solo, trust, safe, mcp, voice, extra_args, i = None, False, False, False, False, False, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            extra_args.extend(argv[i:])
+            break
+        if a in ("-p", "--preset"):
+            if i + 1 >= len(argv) or not argv[i + 1]:
+                return _die(f"error: {a} requires a preset name", 2)
+            preset, i = argv[i + 1], i + 2
+        elif a.startswith(("-p=", "--preset=")):
+            if not (val := a.split("=", 1)[1]):
+                return _die("error: preset name cannot be empty", 2)
+            preset, i = val, i + 1
+        elif a == "--solo":
+            solo, i = True, i + 1
+        elif a in ("--trust", "--workspace-trusted", "--trust-workspace"):
+            trust, i = True, i + 1
+        elif a in ("--safe", "--safe-mode"):
+            safe, i = True, i + 1
+        elif a in ("--mcp", "--browser"):
+            mcp, i = True, i + 1
+        elif a == "--voice":
+            voice, i = True, i + 1
+        elif a == "--go" or (a == "-q" and not extra_args):
+            i += 1
+        elif a == "-r" and i + 1 < len(argv) and not argv[i + 1].startswith("-") and _SESSION_ID_RE.fullmatch(argv[i + 1]):
+            extra_args.extend(["--resume", argv[i + 1]])
+            i += 2
+        else:
+            extra_args.append(a)
+            i += 1
+    if solo and preset is not None:
+        return _die("error: --solo cannot be combined with -p/--preset", 2)
+    cdir, ohome, cwd, session = cfg_dir(), octet_home(), Path.cwd(), None
+    if should_launch_tui(argv, env, sys.stdin.isatty() and sys.stdout.isatty()):
+        res = _run_tui(cdir, cwd, env, ohome, sec_env)
+        if res["action"] == "quit":
+            return 0
+        if res["action"] == "launch":
+            preset, solo, trust, mcp, voice, session = res["preset"], res["solo"], res["trust"], res["mcp"], res["voice"], res["session"]
+    if not (oct_bin := shutil.which("octet")):
+        return _die("error: octet binary not found on PATH", 127)
+    try:
+        launch_args, launch_env = plan_launch(cdir, cwd, env, ohome, preset=preset, solo=solo, trust=trust,
+                                              safe=safe, mcp=mcp, voice=voice, session=session, extra_args=extra_args)
+    except ValueError as exc:
+        return _die(f"error: {exc}", 2)
+    os.execvpe(oct_bin, ["octet", *launch_args], launch_env)
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

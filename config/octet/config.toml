@@ -1,0 +1,23 @@
+# Starter Octet configuration managed alongside occams-code (`oct`).
+# Copy to ~/.octet/config.toml (regular file; never symlink).
+#
+# Note: `oct` activates extensions per-launch via OCTET_EXTENSIONS without
+# mutating this file. Keep `octet-subagents` and `occams-lineup` out of
+# `disabled_extensions` (which outranks OCTET_EXTENSIONS).
+# `models` is a comma-separated string (not a TOML array).
+
+model = "deepseek/deepseek-flash"
+reasoning = "high"
+effect_policy = "unsafe_host"
+context_files = true
+reload = true
+enabled_extensions = []
+models = "deepseek/deepseek-flash:high,kimi-coding/kimi-for-coding:high,deepseek/deepseek-flash:low"
+# Per-turn cost warning ($1.00 = 1_000_000 microdollars).
+# Note: hard `max_cost_microdollars` is omitted because Octet 0.10.10 transports
+# refuse inference when a hard cost ceiling is set without a provider input bound.
+cost_warning_microdollars = 1000000
+
+[compaction]
+mode = "local"
+keep_recent_tokens = 20000
