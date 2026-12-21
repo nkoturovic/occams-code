@@ -64,7 +64,7 @@ OAUTH_LOGIN_PROVIDERS: tuple[tuple[str, str, str, str], ...] = (
     ("grok", "SuperGrok / xAI OAuth", "xai-subscription", "sub"), ("openrouter", "OpenRouter OAuth (API key)", "openrouter-oauth", "api"),
 )
 ENV_AUTH_SUMMARY: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("qwen-token-plan", ("QWEN_TOKEN_PLAN_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY")), ("kimi-coding", ("KIMI_API_KEY",)),
+    ("qwen-token-plan", ("QWEN_TOKEN_PLAN_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY")),
     ("deepseek", ("DEEPSEEK_API_KEY",)), ("meta", ("META_API_KEY",)),
     ("anthropic", ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")), ("openai", ("OPENAI_API_KEY",)),
     ("openrouter", ("OPENROUTER_API_KEY",)), ("gemini", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),

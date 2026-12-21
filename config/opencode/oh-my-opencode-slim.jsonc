@@ -16,19 +16,19 @@
   "presets": {
     // Default: OpenAI OAuth subscription + cross-family oracle + Pareto explorer.
     "frontier": {
-      "orchestrator": { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "high" }, { "id": "openai/gpt-6.2-sol", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
-      "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "xhigh" }] },
+      "orchestrator": { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "high" }, { "id": "openai/gpt-6.2-sol", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "oracle":       { "model": [{ "id": "deepseek/deepseek-flash", "variant": "high" }, { "id": "meta/muse-spark-1.3", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "xhigh" }] },
       "fixer":        { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "high" }, { "id": "openai/gpt-6.2-sol", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
-      "designer":     { "model": [{ "id": "openai/gpt-6.1-terra", "variant": "high" }, { "id": "alibaba-token-plan/qwen3.8-flash", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "designer":     { "model": [{ "id": "openai/gpt-6.1-terra", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
       "explorer":     { "model": [{ "id": "deepseek/deepseek-flash", "variant": "low" }, { "id": "meta/muse-ember-1.1", "variant": "low" }, { "id": "openai/gpt-6-luna", "variant": "low" }] }
     },
-    // Flat-rate coding/token plans + cross-family oracle + Pareto DeepSeek/Meta.
+    // Flat-rate coding/token plans + cross-family oracle + DeepSeek fallback.
     "plans": {
-      "orchestrator": { "model": [{ "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }] },
-      "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "orchestrator": { "model": [{ "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
       "fixer":        { "model": [{ "id": "alibaba-token-plan/deepseek-v4.1-flash", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
-      "designer":     { "model": [{ "id": "alibaba-token-plan/qwen3.8-flash", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "meta/muse-spark-1.3", "variant": "high" }] },
-      "explorer":     { "model": [{ "id": "zai-coding-plan/glm-5.3-flash", "variant": "low" }, { "id": "alibaba-token-plan/qwen3.8-flash", "variant": "low" }, { "id": "meta/muse-ember-1.1", "variant": "low" }, { "id": "deepseek/deepseek-flash", "variant": "low" }] }
+      "designer":     { "model": [{ "id": "alibaba-token-plan/qwen3.8-flash", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "explorer":     { "model": [{ "id": "zai-coding-plan/glm-5.3-flash", "variant": "low" }, { "id": "alibaba-token-plan/qwen3.8-flash", "variant": "low" }, { "id": "deepseek/deepseek-flash", "variant": "low" }] }
     },
     // Single-key DeepSeek floating alias (v4.1 Flash > v4 Pro).
     "deepseek": {

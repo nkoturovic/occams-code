@@ -7,22 +7,22 @@
   // `oct` resolves the first ready candidate per role, displays auth/billing badges
   // (sub / plan / local / api), and verifies cross-family reviewer independence.
   "presets": {
-    // Subscription-first flagship: ChatGPT Codex OAuth -> coding plans -> Pareto DeepSeek.
+    // Subscription-first flagship: ChatGPT Codex OAuth + DeepSeek cross-family review & fallback.
     "frontier": {
-      "lead":        ["codex/gpt-6.3-astra:high", "codex/gpt-6.2-sol:high", "qwen-token-plan/qwen4-max:high", "custom/zai/glm-5.4:high", "kimi-coding/kimi-for-coding:high", "deepseek/deepseek-flash:high"],
-      "explorer":    ["deepseek/deepseek-flash:low", "codex/gpt-6-luna:low", "qwen-token-plan/qwen3.8-flash:low"],
-      "analyst":     ["codex/gpt-6.3-astra:xhigh", "qwen-token-plan/qwen4-max:high", "custom/zai/glm-5.4:high", "deepseek/deepseek-flash:high", "kimi-coding/kimi-for-coding:high"],
-      "implementer": ["codex/gpt-6.3-astra:high", "codex/gpt-6.2-sol:high", "qwen-token-plan/deepseek-v4.1-flash:high", "deepseek/deepseek-flash:high", "kimi-coding/kimi-for-coding:high"],
-      "reviewer":    ["kimi-coding/kimi-for-coding:high", "custom/zai/glm-5.4:high", "qwen-token-plan/glm-5.4:high", "meta/muse-spark-1.3", "deepseek/deepseek-flash:high", "codex/gpt-6.3-astra:high"]
+      "lead":        ["codex/gpt-6.3-astra:high", "codex/gpt-6.2-sol:high", "deepseek/deepseek-flash:high"],
+      "explorer":    ["deepseek/deepseek-flash:low", "codex/gpt-6-luna:low"],
+      "analyst":     ["codex/gpt-6.3-astra:xhigh", "deepseek/deepseek-flash:high"],
+      "implementer": ["codex/gpt-6.3-astra:high", "codex/gpt-6.2-sol:high", "deepseek/deepseek-flash:high"],
+      "reviewer":    ["deepseek/deepseek-flash:high", "codex/gpt-6.3-astra:xhigh"]
     },
 
-    // Flat-rate coding plans (Qwen Token Plan, Kimi Coding) + Pareto DeepSeek / Meta.
+    // Flat-rate coding/token plan (Qwen Token Plan) + Codex / DeepSeek cross-family review & fallback.
     "plans": {
-      "lead":        ["qwen-token-plan/qwen4-max:high", "kimi-coding/kimi-for-coding:high", "deepseek/deepseek-flash:high"],
+      "lead":        ["qwen-token-plan/qwen4-max:high", "deepseek/deepseek-flash:high"],
       "explorer":    ["qwen-token-plan/qwen3.8-flash:low", "deepseek/deepseek-flash:low"],
-      "analyst":     ["qwen-token-plan/qwen4-max:high", "deepseek/deepseek-flash:high", "kimi-coding/kimi-for-coding:high"],
-      "implementer": ["qwen-token-plan/deepseek-v4.1-flash:high", "deepseek/deepseek-flash:high", "kimi-coding/kimi-for-coding:high"],
-      "reviewer":    ["qwen-token-plan/glm-5.4:high", "kimi-coding/kimi-for-coding:high", "meta/muse-spark-1.3", "deepseek/deepseek-flash:high"]
+      "analyst":     ["qwen-token-plan/qwen4-max:high", "deepseek/deepseek-flash:high"],
+      "implementer": ["qwen-token-plan/deepseek-v4.1-flash:high", "deepseek/deepseek-flash:high"],
+      "reviewer":    ["qwen-token-plan/glm-5.4:high", "codex/gpt-6.2-sol:high", "deepseek/deepseek-flash:high"]
     },
 
     // Single-key DeepSeek floating alias (v4.1 Flash > v4 Pro).

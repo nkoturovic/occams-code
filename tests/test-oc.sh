@@ -54,8 +54,9 @@ echo '{}' > "$OPENCODE_CONFIG_DIR/opencode.json"
 ok "install.sh dry-run, symlink-only layout, idempotency, --copy rejected, and --migrate-v1"
 
 # 2. oc --help, --version, and presets
-oc --help | grep -q "oc presets" || fail "oc --help missing presets"
-oc --help | grep -q "oc --go" || fail "oc --help missing --go"
+help_out="$(oc --help)"
+grep -q "oc presets" <<<"$help_out" || fail "oc --help missing presets"
+grep -q "oc --go" <<<"$help_out" || fail "oc --help missing --go"
 oc --version | grep -q "^oc 2\.2\.0$" || fail "oc --version mismatch: $(oc --version)"
 out="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" oc presets)"
 for p in frontier plans deepseek openrouter api-max; do
@@ -63,11 +64,11 @@ for p in frontier plans deepseek openrouter api-max; do
 done
 grep -q '^\* frontier' <<<"$out" || fail "frontier not active default: $out"
 grep -q 'REVIEW' <<<"$out" || fail "oc presets missing REVIEW column: $out"
-grep -Eq '^\* frontier.*! \(\+5\).*cross$' <<<"$out" || fail "oc presets missing unready ! mark: $out"
+grep -Eq '^\* frontier.*! \(\+2\).*cross$' <<<"$out" || fail "oc presets missing unready ! mark: $out"
 grep -Eq '^\* frontier.*cross$' <<<"$out" || fail "frontier should show cross review: $out"
 grep -Eq '^  deepseek.*same!$' <<<"$out" || fail "deepseek should show same! review: $out"
 out_env="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" OPENAI_API_KEY=sk-test DEEPSEEK_API_KEY=sk-ds oc presets)"
-grep -Eq '^\* frontier.*openai/gpt-6\.3-astra#high \(api\) \(\+5\).*deepseek/deepseek-flash#high \(api\) \(\+3\).*cross$' <<<"$out_env" || fail "oc presets did not resolve ready fallback with billing tags: $out_env"
+grep -Eq '^\* frontier.*openai/gpt-6\.3-astra#high \(api\) \(\+2\).*deepseek/deepseek-flash#high \(api\) \(\+2\).*cross$' <<<"$out_env" || fail "oc presets did not resolve ready fallback with billing tags: $out_env"
 ! grep -Fq 'api$' <<<"$out_env" || fail "oc presets should never emit api$: $out_env"
 ok "oc --help, --version (2.2.0), and 5 starter presets (with billing tags, ! mark, REVIEW)"
 
@@ -272,26 +273,28 @@ assert card_unauth["status"] == "attention" and any("openai" in n and "deepseek"
 
 card_ready = oc.build_card_data(cdir, tmp, {"OPENAI_API_KEY": "sk-test", "DEEPSEEK_API_KEY": "sk-ds"}, ddir, preset="frontier")
 assert card_ready["status"] == "ready", f"unexpected card: {card_ready}"
-assert card_ready["team"][0]["provider"] == "deepseek" and card_ready["team"][0]["variant"] == "high" and card_ready["team"][0]["fallback_index"] == 2, card_ready["team"][0]
+assert card_ready["team"][0]["provider"] == "deepseek" and card_ready["team"][0]["variant"] == "high" and card_ready["team"][0]["fallback_index"] == 0, card_ready["team"][0]
 text = "\n".join(oc.render_lineup_lines(card_ready))
 assert "Mode     Team (oh-my-opencode-slim)" in text
-assert "Lead     gpt-6.3-astra · high · openai (api) (+5) · ✓" in text, text
+assert "Lead     gpt-6.3-astra · high · openai (api) (+2) · ✓" in text, text
 assert "deepseek (api) ✓" in text, text
 assert "Review   ✓ Cross-family (deepseek vs openai)" in text, text
 assert "api$" not in text and "pay-per-token" not in text, text
 assert "Council  gpt (gpt-6.3-astra) · qwen (qwen4-max) · deepseek (flash)" in text, text
 assert f"Folder   {tmp}" in text
 
-card_plans = oc.build_card_data(cdir, tmp, {"ALIBABA_TOKEN_PLAN_API_KEY": "k", "Z_AI_API_KEY": "k", "DEEPSEEK_API_KEY": "k", "META_API_KEY": "k"}, ddir, preset="plans")
+card_frontier_meta = oc.build_card_data(cdir, tmp, {"META_API_KEY": "k"}, ddir, preset="frontier")
+assert card_frontier_meta["team"][0]["provider"] == "meta" and card_frontier_meta["team"][0]["model"] == "muse-spark-1.3" and card_frontier_meta["team"][0]["ready"] is True, card_frontier_meta["team"][0]
+assert card_frontier_meta["team"][3]["provider"] == "meta" and card_frontier_meta["team"][3]["model"] == "muse-ember-1.1" and card_frontier_meta["team"][3]["ready"] is True, card_frontier_meta["team"][3]
+
+card_plans = oc.build_card_data(cdir, tmp, {"ALIBABA_TOKEN_PLAN_API_KEY": "k", "Z_AI_API_KEY": "k", "DEEPSEEK_API_KEY": "k"}, ddir, preset="plans")
 assert card_plans["status"] == "ready", f"unexpected plans card: {card_plans}"
 plans_text = "\n".join(oc.render_lineup_lines(card_plans))
-assert "Lead     qwen4-max · xhigh · alibaba-token-plan (plan) (+1) · ✓" in plans_text, plans_text
+assert "Lead     qwen4-max · xhigh · alibaba-token-plan (plan) (+2) · ✓" in plans_text, plans_text
 assert "zai-coding-plan (plan) ✓" in plans_text, plans_text
-assert "glm-5.3-flash (+3)" in plans_text, plans_text
+assert "glm-5.3-flash (+2)" in plans_text, plans_text
 assert "Review   ✓ Cross-family (zai vs qwen/deepseek)" in plans_text, plans_text
 assert "api$" not in plans_text, plans_text
-card_plans_meta = oc.build_card_data(cdir, tmp, {"META_API_KEY": "k"}, ddir, preset="plans")
-assert card_plans_meta["team"][3]["provider"] == "meta" and card_plans_meta["team"][3]["ready"] is True, card_plans_meta["team"][3]
 
 card_same = oc.build_card_data(cdir, tmp, {"DEEPSEEK_API_KEY": "k"}, ddir, preset="deepseek")
 assert card_same["status"] == "attention" and card_same["cross_family"] is False, card_same
@@ -468,7 +471,7 @@ conn.executemany("INSERT INTO credential VALUES (?, ?, ?, ?)", [
     ("c3", "openrouter", "OAuth", "never-read"),
     ("c4", "alibaba-token-plan", "API key", "never-read"),
     ("c5", "zai-coding-plan", "API key", "never-read"),
-    ("c6", "kimi-for-coding", "API key", "never-read"),
+    ("c6", "kimi-coding", "API key", "never-read"),
     ("c7", "deepseek", "API key", "never-read"),
     ("c8", "meta", "API key", "never-read"),
     ("c9", "google-ai-plan", "Subscription", "never-read"),
@@ -487,7 +490,7 @@ assert auth["codex"] == "sub", auth
 assert auth["anthropic"] == "api" and auth["openrouter"] == "api" and auth["google"] == "api"
 assert auth["xai"] == "api" and auth["mistral"] == "api"
 assert auth["alibaba-token-plan"] == "plan" and auth["zai-coding-plan"] == "plan"
-assert auth["kimi-for-coding"] == "plan" and auth["kimi-code-plan-global"] == "plan" and auth["kimi-code-plan-cn"] == "plan"
+assert auth["kimi-coding"] == "plan" and auth["kimi-code-plan-global"] == "plan" and auth["kimi-code-plan-cn"] == "plan"
 assert auth["deepseek"] == "api" and auth["meta"] == "api" and auth["groq"] == "api" and auth["huggingface"] == "api"
 assert auth["lan-gpu-local"] == "local" and auth["loopback-llm"] == "local" and auth["together-custom"] == "api"
 assert "unready-local" not in auth and "override-only" not in auth
@@ -502,9 +505,9 @@ assert auth_aj["openai"] == "sub" and auth_aj["openrouter"] == "api" and auth_aj
 card_sub = oc.build_card_data(cdir, tmp, {}, ddir_sub, preset="frontier")
 assert card_sub["status"] == "ready", card_sub
 txt_sub = "\n".join(oc.render_lineup_lines(card_sub))
-assert "Lead     gpt-6.3-astra · high · openai (sub) (+5) · ✓" in txt_sub, txt_sub
-assert "openai (sub) ✓" in txt_sub and "zai-coding-plan (plan) ✓" in txt_sub and "deepseek (api) ✓" in txt_sub
-assert "Review   ✓ Cross-family (zai vs openai)" in txt_sub, txt_sub
+assert "Lead     gpt-6.3-astra · high · openai (sub) (+2) · ✓" in txt_sub, txt_sub
+assert "openai (sub) ✓" in txt_sub and "deepseek (api) ✓" in txt_sub
+assert "Review   ✓ Cross-family (deepseek vs openai)" in txt_sub, txt_sub
 assert "api$" not in txt_sub and "pay-per-token" not in txt_sub
 assert "OPENAI_API_KEY also set alongside openai OAuth" not in txt_sub
 

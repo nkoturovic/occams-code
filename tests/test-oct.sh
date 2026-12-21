@@ -83,8 +83,9 @@ mv "$TMP/real-config.toml" "$HOME/.octet/config.toml"
 ok "install.sh oct dry-run, idempotency, symlink warning, and starter config copies"
 
 # 2. oct --help, --version, presets, and comment-preserving oct use
-! oct --help | grep -q "sync" || fail "oct --help should not list removed sync verb"
-oct --help | grep -q "oct --go" || fail "oct --help missing --go"
+help_out="$(oct --help)"
+! grep -q "sync" <<<"$help_out" || fail "oct --help should not list removed sync verb"
+grep -q "oct --go" <<<"$help_out" || fail "oct --help missing --go"
 [[ "$(oct --version)" == "oct 1.1.0" ]] || fail "oct --version mismatch: $(oct --version)"
 out="$(oct presets)"
 grep -q '^\* frontier' <<<"$out" && grep -q 'plans' <<<"$out" && grep -q 'openrouter' <<<"$out" && grep -q 'api-max' <<<"$out" || fail "bad presets: $out"
@@ -329,26 +330,44 @@ for tok_var in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"):
     assert auth_anth.get("anthropic") == "api", (tok_var, auth_anth)
 
 cdir = Path(os.environ["OCT_CONFIG_DIR"])
-# Dynamic avoid_families test: Kimi + Meta + DeepSeek in starter frontier -> lead=kimi, impl=deepseek, reviewer skips kimi[0] and picks meta[2]!
-ohome_sub = tmp / "sub-octet"
-(ohome_sub / "extensions" / "octet-subagents").mkdir(parents=True)
-(ohome_sub / "extensions" / "octet-subagents" / "extension.toml").write_text('name = "octet-subagents"\n', encoding="utf-8")
-card_avoid = oct_m.build_card_data(
-    cdir, tmp, {"KIMI_API_KEY": "k", "META_API_KEY": "m", "DEEPSEEK_API_KEY": "d"}, ohome_sub, preset="frontier"
-)
-rev_a = next(r for r in card_avoid["team"] if r["role"] == "reviewer")
-assert card_avoid["lead"]["family"] == "moonshot" and rev_a["octet_model"] == "meta/muse-spark-1.3", (card_avoid["lead"], rev_a)
-assert card_avoid["cross_family"] is True and card_avoid["status"] == "ready", card_avoid
+# ENV_AUTH_SUMMARY must not include Kimi
+assert all("kimi" not in pid for pid, _ in oct_m.ENV_AUTH_SUMMARY), oct_m.ENV_AUTH_SUMMARY
 
-# Codex-only in frontier: reviewer falls back to codex/gpt-6.3-astra -> same-family flagged
+# Dynamic avoid_families test (without Kimi): lead & impl = deepseek, reviewer skips ready deepseek[0] and picks codex[1]!
+avoid_cdir = tmp / "avoid-cfg"
+avoid_cdir.mkdir()
+(avoid_cdir / "presets.jsonc").write_text(json.dumps({
+    "preset": "avoid-demo",
+    "presets": {
+        "avoid-demo": {
+            "lead": "deepseek/deepseek-flash:high",
+            "explorer": "deepseek/deepseek-flash:low",
+            "analyst": "deepseek/deepseek-flash:high",
+            "implementer": "deepseek/deepseek-flash:high",
+            "reviewer": ["deepseek/deepseek-flash:high", "codex/gpt-6.2-sol:high"],
+        }
+    },
+}), encoding="utf-8")
 ohome_codex = tmp / "codex-only-octet"
 (ohome_codex / "credentials").mkdir(parents=True)
 (ohome_codex / "extensions" / "octet-subagents").mkdir(parents=True)
 (ohome_codex / "extensions" / "octet-subagents" / "extension.toml").write_text('name = "octet-subagents"\n', encoding="utf-8")
 (ohome_codex / "credentials" / "codex.json").write_text('{"access_token":"never-read"}', encoding="utf-8")
+card_avoid = oct_m.build_card_data(avoid_cdir, tmp, {"DEEPSEEK_API_KEY": "d"}, ohome_codex, preset="avoid-demo")
+rev_a = next(r for r in card_avoid["team"] if r["role"] == "reviewer")
+assert card_avoid["lead"]["family"] == "deepseek" and rev_a["octet_model"] == "codex/gpt-6.2-sol" and rev_a["fallback_index"] == 1, (card_avoid["lead"], rev_a)
+assert card_avoid["cross_family"] is True and card_avoid["status"] == "ready", card_avoid
+
+# Codex + DeepSeek in starter frontier: cross-family (deepseek vs openai)
+card_fr = oct_m.build_card_data(cdir, tmp, {"DEEPSEEK_API_KEY": "d"}, ohome_codex, preset="frontier")
+rev_fr = next(r for r in card_fr["team"] if r["role"] == "reviewer")
+assert card_fr["lead"]["octet_model"] == "codex/gpt-6.3-astra" and rev_fr["octet_model"] == "deepseek/deepseek-flash"
+assert card_fr["cross_family"] is True and card_fr["status"] == "ready", card_fr
+
+# Codex-only in frontier: reviewer falls back to codex/gpt-6.3-astra:xhigh (index 1) -> same-family flagged
 card_codex = oct_m.build_card_data(cdir, tmp, {}, ohome_codex, preset="frontier")
 rev = next(r for r in card_codex["team"] if r["role"] == "reviewer")
-assert rev["octet_model"] == "codex/gpt-6.3-astra" and rev["fallback_index"] == 5 and rev["ready"] is True, rev
+assert rev["octet_model"] == "codex/gpt-6.3-astra" and rev["reasoning"] == "xhigh" and rev["fallback_index"] == 1 and rev["ready"] is True, rev
 assert card_codex["cross_family"] is False and "Same-family" in card_codex["review_note"]
 
 # api-max with OpenRouter + DeepSeek: shows openrouter (api) with zero api$ / pay-per-token notice while status == "ready"
@@ -799,7 +818,7 @@ def run_pty(cols, rows, keys_seq):
         proc = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
         os.close(slave); slave = -1
         buf = b""
-        def drain(wait_for=None, timeout=2.5):
+        def drain(wait_for=None, timeout=2.5, start=0):
             nonlocal buf
             end = time.time() + timeout
             while time.time() < end:
@@ -809,13 +828,14 @@ def run_pty(cols, rows, keys_seq):
                         buf += os.read(master, 8192)
                     except OSError:
                         break
-                    if wait_for and wait_for in buf:
+                    if wait_for and wait_for in buf[start:]:
                         return
         drain(b"oct 1.1.0", 3.0)
         for ch, expect in keys_seq:
+            pos = len(buf)
             os.write(master, ch)
             if expect:
-                drain(expect, 2.5)
+                drain(expect, 2.5, pos)
             else:
                 time.sleep(0.15)
         rc = proc.wait(timeout=3)

@@ -12,7 +12,7 @@ effect_policy = "unsafe_host"
 context_files = true
 reload = true
 enabled_extensions = []
-models = "deepseek/deepseek-flash:high,kimi-coding/kimi-for-coding:high,deepseek/deepseek-flash:low"
+models = "codex/gpt-6.3-astra:high,codex/gpt-6.2-sol:high,deepseek/deepseek-flash:high,deepseek/deepseek-flash:low"
 # Per-turn cost warning ($1.00 = 1_000_000 microdollars).
 # Note: hard `max_cost_microdollars` is omitted because Octet 0.10.10 transports
 # refuse inference when a hard cost ceiling is set without a provider input bound.
