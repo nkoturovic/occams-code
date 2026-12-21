@@ -1,0 +1,52 @@
+{
+  "$schema": "https://unpkg.com/oh-my-opencode-slim@3.0.9/oh-my-opencode-slim.schema.json",
+  "preset": "balanced",
+
+  // Native OpenCode v2 async subagents; disable unused optional subsystems.
+  "backgroundJobs": { "mode": "native" },
+  "fallback": { "enabled": true, "maxRetries": 3 },
+  "interview": { "enabled": false },
+  "marketplace": { "enabled": false },
+  "companion": { "enabled": false },
+  "autoUpdate": false,
+  // Work around OpenCode 2.6.3+ patch hook mismatch in 3.0.9 (upstream PR #2055).
+  "disabled_hooks": ["apply-patch"],
+
+  "presets": {
+    // Default: single-key OpenRouter preset.
+    "balanced": {
+      "orchestrator": { "model": "openrouter/anthropic/claude-sonnet-5.5", "variant": "high" },
+      "oracle":       { "model": "openrouter/anthropic/claude-opus-5.5",   "variant": "high" },
+      "fixer":        { "model": "openrouter/openai/gpt-6.2-sol",          "variant": "high" },
+      "designer":     { "model": "openrouter/google/gemini-4-hydrogen" },
+      "explorer":     { "model": "openrouter/deepseek/deepseek-v4.1-flash", "variant": "low" }
+    },
+    // Direct OpenAI OAuth or API key preset.
+    "openai": {
+      "orchestrator": { "model": "openai/gpt-6.2-sol",   "variant": "high" },
+      "oracle":       { "model": "openai/gpt-6.3-astra", "variant": "xhigh" },
+      "fixer":        { "model": "openai/gpt-6.2-sol",   "variant": "high" },
+      "designer":     { "model": "openai/gpt-6.1-terra", "variant": "high" },
+      "explorer":     { "model": "openai/gpt-6-luna",    "variant": "low" }
+    },
+    // Low-cost direct DeepSeek preset.
+    "budget": {
+      "orchestrator": { "model": "deepseek/deepseek-flash", "variant": "high" },
+      "oracle":       { "model": "deepseek/deepseek-flash", "variant": "high" },
+      "fixer":        { "model": "deepseek/deepseek-flash", "variant": "high" },
+      "designer":     { "model": "deepseek/deepseek-flash", "variant": "low" },
+      "explorer":     { "model": "deepseek/deepseek-flash", "variant": "low" }
+    }
+  },
+
+  "council": {
+    "default_preset": "default",
+    "presets": {
+      "default": {
+        "claude": { "model": "openrouter/anthropic/claude-opus-5.5", "variant": "high" },
+        "gpt":    { "model": "openrouter/openai/gpt-6.2-sol",        "variant": "high" },
+        "gemini": { "model": "openrouter/google/gemini-4-hydrogen" }
+      }
+    }
+  }
+}

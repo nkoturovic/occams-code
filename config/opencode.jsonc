@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Universal instructions from occams-agentic (~/.config/opencode/AGENTS.md loads automatically).
+  "instructions": ["~/.agents/AGENTS.md"],
+  // oh-my-opencode-slim registers agents, hides builtin explore/general, and attaches context7 + gh_grep MCPs.
+  "plugins": ["oh-my-opencode-slim@3.0.9"],
+  "websearch": {
+    "provider": "exa"
+  },
+  "experimental": {
+    "subagent_depth": 1
+  },
+  // OpenCode v2 defaults external_directory to allow; require confirmation outside the workspace.
+  "permissions": [
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "ask"
+    }
+  ]
+}

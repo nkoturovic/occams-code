@@ -1,48 +1,21 @@
-# Project-local config (per-project preset + model overrides)
-.opencode/
-
-# Plugin-managed local skill sync/state
-.oh-my-opencode-slim/
-
-# Secrets and auth
+# Secrets and credentials
 .env
 .env.*
 secrets/
-*.secret
+*.key
+*.pem
 auth.json
-budget.json
 mcp-oauth.json
+local.*.jsonc
 
-# Backups and logs
-backups/
-logs/
-
-# Node (oh-my-opencode-slim dependency)
+# Runtime and tool artifacts
 node_modules/
 bun.lock
 package-lock.json
-
-# Python cache
+.opencode/
+.oh-my-opencode-slim/
+.slim/
+.v1-backup-*/
 __pycache__/
 *.pyc
-.ruff_cache/
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Obsidian volatile state (wiki has its own .gitignore too)
-.obsidian/workspace.json
-.obsidian/workspace-mobile.json
-.obsidian/cache
-.obsidian/graph.json
-package.json
-
-plugins/
-
 *.bak
-
-# AI agent workspace
-.agents/
-.slim/deepwork/
-*.v1-backup
