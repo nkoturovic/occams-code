@@ -176,7 +176,7 @@ ok "cross-harness env var alias derivation (incl. transitive GOOGLE_API_KEY)"
 AUTO_CFG="$TMP/auto-cfg" AUTO_BIN="$TMP/auto-bin" AUTO_OCT="$TMP/auto-oct"
 ISO_PATH="$TMP/iso-path"
 mkdir -p "$ISO_PATH"
-for tool in python3 bash dirname mkdir chmod ln cp mv rm date; do
+for tool in python3 bash dirname mkdir chmod ln cp mv rm date cmp; do
   if p="$(command -v "$tool")"; then ln -s "$p" "$ISO_PATH/$tool"; fi
 done
 # No opencode or octet on isolated PATH -> must fail with clear message
@@ -200,7 +200,36 @@ grep -q '^(dry-run) \[migrate\]' <<<"$dry_out" || fail "dry-run migrate missing 
 [[ -L "$AUTO_CFG/opencode.json" ]] || fail "dry-run actually moved broken symlink"
 OPENCODE_CONFIG_DIR="$AUTO_CFG" BIN_DIR="$AUTO_BIN" "$REPO_DIR/install.sh" oc --migrate-v1 >/dev/null
 [[ ! -L "$AUTO_CFG/opencode.json" && ! -e "$AUTO_CFG/opencode.json" ]] || fail "migrate-v1 failed to move broken symlink"
-ok "install.sh PATH auto-detect, dangling symlink preservation, and --migrate-v1"
+
+# Conflict safety: differing regular file backed up (and dry-run zero writes), identical file silently linked, directory rejected
+CONF_CFG="$TMP/conf-oc-cfg" CONF_BIN="$TMP/conf-oc-bin"
+mkdir -p "$CONF_CFG" "$CONF_BIN"
+printf 'custom-agents-content\n' > "$CONF_CFG/AGENTS.md"
+cp "$REPO_DIR/bin/oc" "$CONF_BIN/oc"
+dry_bak="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc --dry-run)"
+grep -q '(dry-run) \[backup\]' <<<"$dry_bak" || fail "dry-run missed backup preview: $dry_bak"
+[[ ! -L "$CONF_CFG/AGENTS.md" && -f "$CONF_CFG/AGENTS.md" ]] || fail "dry-run mutated differing AGENTS.md"
+[[ ! -L "$CONF_BIN/oc" && -f "$CONF_BIN/oc" ]] || fail "dry-run mutated identical oc"
+compgen -G "$CONF_CFG/AGENTS.md.bak.*" >/dev/null && fail "dry-run created backup file"
+OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc >/dev/null
+[[ -L "$CONF_CFG/AGENTS.md" && "$(readlink "$CONF_CFG/AGENTS.md")" == "$REPO_DIR/config/opencode/AGENTS.md" ]] || fail "differing AGENTS.md not replaced by symlink"
+bak_list=("$CONF_CFG"/AGENTS.md.bak.*)
+[[ "${#bak_list[@]}" -eq 1 && "$(cat "${bak_list[0]}")" == "custom-agents-content" ]] || fail "differing AGENTS.md backup missing or corrupted"
+[[ -L "$CONF_BIN/oc" && "$(readlink "$CONF_BIN/oc")" == "$REPO_DIR/bin/oc" ]] || fail "identical oc not replaced by symlink"
+compgen -G "$CONF_BIN/oc.bak.*" >/dev/null && fail "identical regular file should not produce backup"
+
+# Existing directory at link or starter-config destination must fail cleanly with zero nested link
+rm -f "$CONF_CFG/AGENTS.md"
+mkdir "$CONF_CFG/AGENTS.md"
+rc=0; dir_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && ! -e "$CONF_CFG/AGENTS.md/AGENTS.md" ]] && grep -q 'is a directory' <<<"$dir_err" || fail "install.sh oc failed to reject AGENTS.md dir (rc=$rc): $dir_err"
+rmdir "$CONF_CFG/AGENTS.md"
+rm -f "$CONF_CFG/opencode.jsonc"
+mkdir "$CONF_CFG/opencode.jsonc"
+rc=0; cfg_dir_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
+[[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$cfg_dir_err" || fail "install.sh oc failed to reject opencode.jsonc dir (rc=$rc): $cfg_dir_err"
+rmdir "$CONF_CFG/opencode.jsonc"
+ok "install.sh PATH auto-detect, dangling symlink preservation, conflict safety, and --migrate-v1"
 
 # 11. oc use symlink-safe atomic write + null preset / null presets JSON edge cases
 SYM_CFG="$TMP/sym-cfg" SYM_REAL="$TMP/sym-real"
@@ -726,8 +755,19 @@ try:
     probe_roles = [{"role": "orchestrator", "provider": "local-gpu-local", "model": "qwen3.8-flash-next"}]
     sl_m, sn_m = core.eval_strata(probe_roles, {"local-gpu-local": f"http://127.0.0.1:{port}/v1"})
     assert probe_roles[0].get("strata_slots") == 3 and "idle 0/3" in sl_m[0] and not sn_m, (probe_roles, sl_m, sn_m)
-    payload["concurrency"]["serving"] = 1
-    payload["activity"]["in_flight"] = 1
+    # Malformed Strata JSON fields (strings, bools, non-dict containers, negatives) degrade gracefully
+    for bad_fields in (
+        {"activity": {"in_flight": "oops"}, "concurrency": {"serving": "many"}, "context": {"max_positions": "big"}},
+        {"activity": {"in_flight": True}, "concurrency": {"serving": True}, "context": {"max_positions": True}},
+        {"activity": "bad", "concurrency": ["bad"], "context": 42},
+        {"activity": {"in_flight": -5}, "concurrency": {"serving": -3}, "context": {"max_positions": -1}},
+    ):
+        payload.update(bad_fields)
+        core._STRATA_CACHE.clear()
+        bad_roles = [{"role": "orchestrator", "provider": "local-gpu-local", "model": "qwen3.8-flash-next"}]
+        sl_b, sn_b = core.eval_strata(bad_roles, {"local-gpu-local": f"http://127.0.0.1:{port}/v1"})
+        assert sl_b and "idle 0/1" in sl_b[0] and bad_roles[0].get("strata_slots") == 1 and not sn_b, (bad_fields, sl_b, bad_roles)
+    payload.update({"activity": {"in_flight": 1}, "concurrency": {"serving": 1}, "context": {"max_positions": 524288}})
     st_busy = core.probe_strata(f"http://127.0.0.1:{port}/v1", ttl=0.0)
     assert st_busy and st_busy["activity"]["in_flight"] == 1
     assert core.probe_strata("https://api.openai.com/v1") is None

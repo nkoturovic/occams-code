@@ -10,7 +10,7 @@ _LIB = Path(__file__).resolve().parent.parent / "lib"
 if str(_LIB) not in sys.path:
     sys.path.insert(0, str(_LIB))
 
-import base64, copy, hashlib, json, os, re, shutil, signal, sqlite3, subprocess
+import base64, copy, hashlib, json, os, re, shutil, signal, sqlite3, stat, subprocess
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from urllib.parse import urlparse
@@ -627,10 +627,16 @@ def build_lineup_payload(card: dict) -> dict:
             "model": raw_model, "reasoning": _sanitize_subagent_reasoning(str(r.get("reasoning") or "")),
             "profile": r["profile"], "tools": list(r["tools"]), "fallbacks": r["fallbacks"], "ready": r["ready"],
         }
-    slots_list = [
-        s for r in (lead, *card["team"])
-        if isinstance(r, Mapping) and isinstance(s := r.get("strata_slots"), int) and not isinstance(s, bool) and s > 0
+    def _valid_slots(r: Mapping) -> int | None:
+        s = r.get("strata_slots")
+        return s if isinstance(s, int) and not isinstance(s, bool) and s > 0 else None
+
+    active_roles = [
+        r for r in (lead, *card["team"])
+        if isinstance(r, Mapping) and str(r.get("octet_model") or "").strip() not in ("", "-")
     ]
+    local_roles = [r for r in active_roles if str(r.get("auth") or "").strip() == "local"]
+    slots_list = [s for r in active_roles if (s := _valid_slots(r)) is not None]
     payload: dict = {
         "preset": card["preset"], "mode": "solo" if card["solo"] else "team",
         "lead": {
@@ -642,7 +648,7 @@ def build_lineup_payload(card: dict) -> dict:
         "roles": roles_out, "cross_family": card["cross_family"], "review_note": card["review_note"],
     }
     if slots_list:
-        payload["local_slots"] = min(slots_list)
+        payload["local_slots"] = 1 if any(_valid_slots(r) is None for r in local_roles) else min(slots_list)
     return payload
 
 def encode_lineup_payload(card: dict) -> str:
@@ -758,24 +764,44 @@ def collect_doctor_checks(
         m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
         ok_v = p.returncode == 0 and m is not None and (int(m.group(1)), int(m.group(2))) >= (0, 10)
         checks.append(("ok" if ok_v else "fail", ver if ver.startswith("octet") else f"octet {ver or 'error'}"))
+    def _lstat(path: Path) -> os.stat_result | None:
+        try:
+            return os.lstat(path)
+        except OSError:
+            return None
+
     src_a, dst_a = Path.home() / ".agents" / "AGENTS.md", ohome / "AGENTS.md"
     checks.append(("ok" if src_a.is_file() else "fail", f"{src_a} {'present' if src_a.is_file() else 'missing'}"))
-    if not dst_a.exists() and not dst_a.is_symlink():
+    dst_st = _lstat(dst_a)
+    if dst_st is None:
         checks.append(("fail", f"{dst_a} missing (run occams-agentic bootstrap.sh --update)"))
-    elif dst_a.is_symlink():
+    elif stat.S_ISLNK(dst_st.st_mode):
         checks.append(("fail", f"{dst_a} is a symlink (Octet requires a regular file; run occams-agentic bootstrap.sh --update)"))
+    elif not stat.S_ISREG(dst_st.st_mode):
+        kind = "a directory" if stat.S_ISDIR(dst_st.st_mode) else "not a regular file"
+        checks.append(("fail", f"{dst_a} is {kind} (Octet requires a regular file; run occams-agentic bootstrap.sh --update)"))
     elif src_a.is_file():
-        same = _sha256(src_a) == _sha256(dst_a)
-        checks.append(("ok" if same else "warn", f"{dst_a} regular file ({'in sync' if same else 'SHA-256 drift vs ~/.agents/AGENTS.md; run occams-agentic bootstrap.sh --update'})"))
+        try:
+            same = _sha256(src_a) == _sha256(dst_a)
+            checks.append(("ok" if same else "warn", f"{dst_a} regular file ({'in sync' if same else 'SHA-256 drift vs ~/.agents/AGENTS.md; run occams-agentic bootstrap.sh --update'})"))
+        except OSError as exc:
+            checks.append(("fail", f"{dst_a}: cannot read ({exc})"))
     else:
         checks.append(("ok", f"{dst_a} regular file"))
     cfg_toml = ohome / "config.toml"
-    if not cfg_toml.exists() and not cfg_toml.is_symlink():
+    cfg_st = _lstat(cfg_toml)
+    if cfg_st is None:
         checks.append(("warn", f"{cfg_toml} missing (run install.sh oct)"))
-    elif cfg_toml.is_symlink():
+    elif stat.S_ISLNK(cfg_st.st_mode):
         checks.append(("fail", f"{cfg_toml} is a symlink (Octet requires a regular file)"))
+    elif not stat.S_ISREG(cfg_st.st_mode):
+        kind = "a directory" if stat.S_ISDIR(cfg_st.st_mode) else "not a regular file"
+        checks.append(("fail", f"{cfg_toml} is {kind} (Octet requires a regular file)"))
     else:
-        ok_t, dis, err = _parse_toml_disabled_extensions(cfg_toml)
+        try:
+            ok_t, dis, err = _parse_toml_disabled_extensions(cfg_toml)
+        except OSError as exc:
+            ok_t, dis, err = False, [], str(exc)
         if not ok_t:
             checks.append(("fail", f"{cfg_toml}: invalid TOML ({err})"))
         elif core_dis := [e for e in ("octet-subagents", "occams-lineup") if e in dis]:
@@ -784,15 +810,18 @@ def collect_doctor_checks(
             checks.append(("warn", f"{cfg_toml}: disabled_extensions blocks optional {', '.join(opt_dis)}"))
         else:
             checks.append(("ok", f"{cfg_toml} regular file (no extension conflicts)"))
-    if (cj := custom_json_path(ohome)).exists() or cj.is_symlink():
-        if cj.is_symlink():
+    if (cj_st := _lstat(cj := custom_json_path(ohome))) is not None:
+        if stat.S_ISLNK(cj_st.st_mode):
             checks.append(("fail", f"{cj} is a symlink (must be regular 0600)"))
+        elif not stat.S_ISREG(cj_st.st_mode):
+            kind = "a directory" if stat.S_ISDIR(cj_st.st_mode) else "not a regular file"
+            checks.append(("fail", f"{cj} is {kind} (must be regular 0600)"))
         else:
-            st, errs = cj.stat(), []
-            if (mp := st.st_mode & 0o777) != 0o600:
+            errs = []
+            if (mp := cj_st.st_mode & 0o777) != 0o600:
                 errs.append(f"mode {mp:04o} != 0600")
-            if st.st_nlink > 1:
-                errs.append(f"nlink {st.st_nlink} > 1 (hardlinked)")
+            if cj_st.st_nlink > 1:
+                errs.append(f"nlink {cj_st.st_nlink} > 1 (hardlinked)")
             try:
                 json.loads(cj.read_text(encoding="utf-8"))
             except Exception as exc:

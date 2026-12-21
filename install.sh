@@ -59,6 +59,54 @@ run() {
   if $DRY_RUN; then echo "[dry-run] $*"; else "$@"; fi
 }
 
+link_file() {
+  local src="$1" dst="$2"
+  if [[ ! -L "$dst" && -d "$dst" ]]; then
+    echo "error: $dst is a directory; refusing to overwrite" >&2
+    return 1
+  fi
+  if [[ -L "$dst" ]]; then
+    run ln -sfn "$src" "$dst"
+    return 0
+  fi
+  if [[ -e "$dst" ]]; then
+    if [[ ! -f "$dst" ]]; then
+      echo "error: $dst is not a regular file or symlink; refusing to overwrite" >&2
+      return 1
+    fi
+    if command -v cmp >/dev/null 2>&1 && cmp -s "$src" "$dst"; then
+      run ln -sfn "$src" "$dst"
+      return 0
+    fi
+    local ts bak n=1
+    ts="$(date +%Y%m%d-%H%M%S)"
+    bak="$dst.bak.$ts"
+    while [[ -e "$bak" || -L "$bak" ]]; do
+      bak="$dst.bak.$ts.$n"
+      n=$((n + 1))
+    done
+    run mv "$dst" "$bak"
+    if $DRY_RUN; then
+      echo "(dry-run) [backup] would move differing file $dst -> $bak"
+    else
+      echo "[backup] moved differing file $dst -> $bak"
+    fi
+  fi
+  run ln -sfn "$src" "$dst"
+}
+
+copy_starter() {
+  local src="$1" dst="$2"
+  if [[ ! -L "$dst" && -d "$dst" ]]; then
+    echo "error: $dst is a directory (expected a config file)" >&2
+    return 1
+  elif [[ -e "$dst" || -L "$dst" ]]; then
+    echo "[keep] $dst already exists (leaving customizations intact)"
+  else
+    run cp "$src" "$dst"
+  fi
+}
+
 install_oc() {
   local legacy_files=(
     opencode.json oh-my-opencode-slim.json tui.json
@@ -84,15 +132,11 @@ install_oc() {
 
   run mkdir -p "$OPENCODE_DIR" "$BIN_DIR"
   run chmod +x "$REPO_DIR/bin/oc"
-  run ln -sfn "$REPO_DIR/config/opencode/AGENTS.md" "$OPENCODE_DIR/AGENTS.md"
-  run ln -sfn "$REPO_DIR/bin/oc" "$BIN_DIR/oc"
+  link_file "$REPO_DIR/config/opencode/AGENTS.md" "$OPENCODE_DIR/AGENTS.md"
+  link_file "$REPO_DIR/bin/oc" "$BIN_DIR/oc"
 
   for cfg in opencode.jsonc oh-my-opencode-slim.jsonc; do
-    if [[ -e "$OPENCODE_DIR/$cfg" || -L "$OPENCODE_DIR/$cfg" ]]; then
-      echo "[keep] $OPENCODE_DIR/$cfg already exists (leaving customizations intact)"
-    else
-      run cp "$REPO_DIR/config/opencode/$cfg" "$OPENCODE_DIR/$cfg"
-    fi
+    copy_starter "$REPO_DIR/config/opencode/$cfg" "$OPENCODE_DIR/$cfg"
   done
 
   for conflict in opencode.json oh-my-opencode-slim.json; do
@@ -105,7 +149,10 @@ install_oc() {
 install_oct() {
   run mkdir -p "$OCTET_DIR" "$OCT_DIR" "$BIN_DIR"
 
-  if [[ -L "$OCTET_DIR/config.toml" ]]; then
+  if [[ ! -L "$OCTET_DIR/config.toml" && -d "$OCTET_DIR/config.toml" ]]; then
+    echo "error: $OCTET_DIR/config.toml is a directory (expected a regular file)" >&2
+    return 1
+  elif [[ -L "$OCTET_DIR/config.toml" ]]; then
     echo "[warn] $OCTET_DIR/config.toml is a symlink (Octet requires a regular file; replace it manually before launching)" >&2
   elif [[ -e "$OCTET_DIR/config.toml" ]]; then
     echo "[keep] $OCTET_DIR/config.toml already exists (leaving customizations intact)"
@@ -113,18 +160,14 @@ install_oct() {
     run cp "$REPO_DIR/config/octet/config.toml" "$OCTET_DIR/config.toml"
   fi
 
-  if [[ -e "$OCT_DIR/presets.jsonc" || -L "$OCT_DIR/presets.jsonc" ]]; then
-    echo "[keep] $OCT_DIR/presets.jsonc already exists (leaving customizations intact)"
-  else
-    run cp "$REPO_DIR/config/octet/presets.jsonc" "$OCT_DIR/presets.jsonc"
-  fi
+  copy_starter "$REPO_DIR/config/octet/presets.jsonc" "$OCT_DIR/presets.jsonc"
 
   run chmod +x "$REPO_DIR/bin/oct" "$REPO_DIR/extensions/occams-lineup/occams-lineup"
-  run ln -sfn "$REPO_DIR/bin/oct" "$BIN_DIR/oct"
+  link_file "$REPO_DIR/bin/oct" "$BIN_DIR/oct"
 }
 
-$INSTALL_OC && install_oc
-$INSTALL_OCT && install_oct
+if $INSTALL_OC; then install_oc; fi
+if $INSTALL_OCT; then install_oct; fi
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;

@@ -517,6 +517,15 @@ def strata_match(live_model: str, req_model: str) -> bool:
 def strata_short_name(live_model: str) -> str:
     return re.split(r"-(?:\d{4}|unsloth|ista)(?:-|$)", live_model, maxsplit=1)[0]
 
+def _safe_int(val: object, default: int, *, min_val: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        n = int(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return n if n >= min_val else default
+
 def eval_strata(roles: list[dict], custom_urls: Mapping[str, str]) -> tuple[list[str], list[str]]:
     strata_lines, notes, by_prov = [], [], {}
     for r in roles:
@@ -537,9 +546,12 @@ def eval_strata(roles: list[dict], custom_urls: Mapping[str, str]) -> tuple[list
                 r["strata_warn"] = True
             continue
         lf, ls = str(st.get("model") or ""), strata_short_name(str(st.get("model") or ""))
-        inf = int((st.get("activity") or {}).get("in_flight") or 0)
-        srv = int((st.get("concurrency") or {}).get("serving") or 1)
-        mp = int((st.get("context") or {}).get("max_positions") or 0)
+        act = st.get("activity") if isinstance(st.get("activity"), Mapping) else {}
+        conc = st.get("concurrency") if isinstance(st.get("concurrency"), Mapping) else {}
+        ctx_obj = st.get("context") if isinstance(st.get("context"), Mapping) else {}
+        inf = _safe_int(act.get("in_flight"), 0)
+        srv = _safe_int(conc.get("serving"), 1, min_val=1)
+        mp = _safe_int(ctx_obj.get("max_positions"), 0)
         ctx = f" ({mp // 1024}K)" if mp >= 1024 else ""
         strata_lines.append(f"{host} · {ls} · {'busy' if inf > 0 else 'idle'} {inf}/{srv}{ctx}")
         for r in rlist:

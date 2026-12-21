@@ -80,7 +80,40 @@ warn_out="$("$REPO_DIR/install.sh" oct 2>&1)"
 grep -q 'is a symlink' <<<"$warn_out" || fail "install.sh missed symlink warning on config.toml"
 rm -f "$HOME/.octet/config.toml"
 mv "$TMP/real-config.toml" "$HOME/.octet/config.toml"
-ok "install.sh oct dry-run, idempotency, symlink warning, and starter config copies"
+
+# Conflict safety: differing regular bin/oct backed up (dry-run zero writes), identical silently linked, directories rejected
+CONF_HOME="$TMP/conf-oct-home" CONF_OCT="$TMP/conf-oct-cfg" CONF_BIN="$TMP/conf-oct-bin"
+mkdir -p "$CONF_HOME/.octet" "$CONF_OCT" "$CONF_BIN"
+printf '#!/usr/bin/env bash\necho custom-oct\n' > "$CONF_BIN/oct"
+dry_oct="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct --dry-run)"
+grep -q '(dry-run) \[backup\]' <<<"$dry_oct" || fail "install.sh oct --dry-run missed backup preview: $dry_oct"
+[[ ! -L "$CONF_BIN/oct" && -f "$CONF_BIN/oct" ]] || fail "dry-run mutated differing bin/oct"
+compgen -G "$CONF_BIN/oct.bak.*" >/dev/null && fail "dry-run created bin/oct backup"
+HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct >/dev/null
+[[ -L "$CONF_BIN/oct" && "$(readlink "$CONF_BIN/oct")" == "$REPO_DIR/bin/oct" ]] || fail "differing bin/oct not replaced by symlink"
+oct_baks=("$CONF_BIN"/oct.bak.*)
+[[ "${#oct_baks[@]}" -eq 1 ]] && grep -q 'custom-oct' "${oct_baks[0]}" || fail "differing bin/oct backup missing or corrupted"
+rm -f "$CONF_BIN/oct" "${oct_baks[@]}"
+cp "$REPO_DIR/bin/oct" "$CONF_BIN/oct"
+HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct >/dev/null
+[[ -L "$CONF_BIN/oct" && "$(readlink "$CONF_BIN/oct")" == "$REPO_DIR/bin/oct" ]] || fail "identical bin/oct not replaced by symlink"
+compgen -G "$CONF_BIN/oct.bak.*" >/dev/null && fail "identical bin/oct should not create backup"
+rm -f "$CONF_BIN/oct"
+mkdir "$CONF_BIN/oct"
+rc=0; dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && ! -e "$CONF_BIN/oct/oct" ]] && grep -q 'is a directory' <<<"$dir_err" || fail "install.sh oct failed to reject bin/oct dir (rc=$rc): $dir_err"
+rmdir "$CONF_BIN/oct"
+rm -f "$CONF_HOME/.octet/config.toml"
+mkdir "$CONF_HOME/.octet/config.toml"
+rc=0; toml_dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
+[[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$toml_dir_err" || fail "install.sh oct failed to reject config.toml dir (rc=$rc): $toml_dir_err"
+rmdir "$CONF_HOME/.octet/config.toml"
+rm -f "$CONF_OCT/presets.jsonc"
+mkdir "$CONF_OCT/presets.jsonc"
+rc=0; pre_dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
+[[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$pre_dir_err" || fail "install.sh oct failed to reject presets.jsonc dir (rc=$rc): $pre_dir_err"
+rmdir "$CONF_OCT/presets.jsonc"
+ok "install.sh oct dry-run, idempotency, conflict safety, symlink warning, and starter config copies"
 
 # 2. oct --help, --version, presets, and comment-preserving oct use
 help_out="$(oct --help)"
@@ -529,7 +562,28 @@ PY
 printf 'disabled_extensions = ["octet-subagents"]\n%s\n' "$(cat "$HOME/.octet/config.toml")" > "$HOME/.octet/config.toml"
 rc=0; doc_dis="$(oct doctor)" || rc=$?
 [[ "$rc" -eq 1 ]] && grep -q 'disabled_extensions blocks octet-subagents' <<<"$doc_dis" || fail "doctor missed disabled_extensions conflict:\n$doc_dis"
-ok "oct doctor (AGENTS.md drift/symlink/missing -> bootstrap.sh --update, nlink, TOML fallback)"
+
+# Directory and FIFO at AGENTS.md / config.toml / custom.json produce clean fail findings (no IsADirectoryError or hang)
+DIR_O="$TMP/doc-dir-octet"
+mkdir -p "$DIR_O/AGENTS.md" "$DIR_O/config.toml" "$DIR_O/credentials/custom.json"
+FIFO_O="$TMP/doc-fifo-octet"
+mkdir -p "$FIFO_O/credentials"
+mkfifo "$FIFO_O/AGENTS.md" "$FIFO_O/config.toml" "$FIFO_O/credentials/custom.json"
+python3 -B - "$REPO_DIR/bin/oct" "$DIR_O" "$FIFO_O" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_loader("oct_mod", importlib.machinery.SourceFileLoader("oct_mod", sys.argv[1]))
+oct_m = importlib.util.module_from_spec(spec); spec.loader.exec_module(oct_m)
+cdir = Path(os.environ["OCT_CONFIG_DIR"])
+sec = Path(os.environ["XDG_CONFIG_HOME"]) / "secrets" / "env"
+d_checks = oct_m.collect_doctor_checks(cdir, Path(sys.argv[2]), sec, {})
+for name in ("AGENTS.md", "config.toml", "custom.json"):
+    assert any(lvl == "fail" and name in msg and "is a directory" in msg for lvl, msg in d_checks), (name, d_checks)
+f_checks = oct_m.collect_doctor_checks(cdir, Path(sys.argv[3]), sec, {})
+for name in ("AGENTS.md", "config.toml", "custom.json"):
+    assert any(lvl == "fail" and name in msg and "not a regular file" in msg for lvl, msg in f_checks), (name, f_checks)
+PY
+ok "oct doctor (AGENTS.md drift/symlink/missing/dir/fifo -> bootstrap.sh --update, nlink, TOML fallback)"
 
 # 9. JSON-RPC 2.0 protocol + binary framing + sanitization + LIVE octet-subagents SpawnRequest.parse verification
 python3 -B - "$REPO_DIR/extensions/occams-lineup/occams-lineup" "$REPO_DIR/extensions/occams-lineup/extension.toml" "$REPO_DIR" <<'PY'
@@ -807,7 +861,11 @@ try:
             "local-gpu-local": {
                 "label": "Local GPU", "base_url": url, "auth": {"kind": "none"}, "auto_discover": False,
                 "models": [{"api_name": "qwen3.8-flash-next", "display_name": "Qwen"}],
-            }
+            },
+            "lan-gpu-local": {
+                "label": "LAN GPU", "base_url": "http://192.168.1.50:18010/v1/", "auth": {"kind": "none"}, "auto_discover": False,
+                "models": [{"api_name": "qwen3.8-flash-next", "display_name": "LAN Qwen"}],
+            },
         },
     }), encoding="utf-8")
     loc_cdir = tmp / "loc-slots-cfg"
@@ -820,6 +878,13 @@ try:
                 "explorer": "custom/local-gpu-local/qwen3.8-flash-next:low",
                 "analyst": "custom/local-gpu-local/qwen3.8-flash-next:high",
                 "implementer": "custom/local-gpu-local/qwen3.8-flash-next:high",
+                "reviewer": "deepseek/deepseek-flash:high",
+            },
+            "mixed-local": {
+                "lead": "custom/local-gpu-local/qwen3.8-flash-next:xhigh",
+                "explorer": "custom/local-gpu-local/qwen3.8-flash-next:low",
+                "analyst": "custom/local-gpu-local/qwen3.8-flash-next:high",
+                "implementer": "custom/lan-gpu-local/qwen3.8-flash-next:high",
                 "reviewer": "deepseek/deepseek-flash:high",
             },
             "cloud": {
@@ -835,6 +900,18 @@ try:
     l_raw = l_args[l_args.index("--occams-lineup-json") + 1]
     assert len(l_raw.encode("utf-8")) <= 4096
     assert json.loads(l_raw).get("local_slots") == 3, l_raw
+    # Mixed loopback (3 slots) + unprobed LAN local provider must conservatively clamp local_slots to 1
+    m_args, _ = oct_m.plan_launch(loc_cdir, tmp, {"DEEPSEEK_API_KEY": "k"}, loc_ohome, preset="mixed-local")
+    m_raw = m_args[m_args.index("--occams-lineup-json") + 1]
+    assert json.loads(m_raw).get("local_slots") == 1, m_raw
+    # Two probed loopback local roles with different slot counts (3 and 2) take min == 2
+    syn_card = {
+        "solo": False, "preset": "dual-loop", "cross_family": True, "review_note": "ok",
+        "lead": {"provider": "custom/a", "auth": "local", "octet_model": "custom/a/m", "reasoning": "high", "fallbacks": 0, "ready": True, "strata_slots": 3},
+        "team": [{"role": "implementer", "provider": "custom/b", "auth": "local", "octet_model": "custom/b/m",
+                  "reasoning": "high", "profile": "test-analysis", "tools": ["read"], "fallbacks": 0, "ready": True, "strata_slots": 2}],
+    }
+    assert oct_m.build_lineup_payload(syn_card).get("local_slots") == 2
     c_args, _ = oct_m.plan_launch(loc_cdir, tmp, {"DEEPSEEK_API_KEY": "k"}, loc_ohome, preset="cloud")
     c_lu = json.loads(c_args[c_args.index("--occams-lineup-json") + 1])
     assert "local_slots" not in c_lu, c_lu
@@ -868,43 +945,61 @@ def strip_ansi(raw): return _ANSI_RE.sub(b"", raw)
 
 def run_pty(cols, rows, keys_seq):
     master, slave = pty.openpty()
+    proc = None
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         env = {**os.environ, "TERM": "xterm-256color", "NO_COLOR": "1"}
         proc = subprocess.Popen([sys.argv[1]], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
-        os.close(slave); slave = -1
+        os.close(slave)
+        slave = -1
         buf = b""
-        def drain(wait_for=None, timeout=2.5, start=0):
+        def matched(needles, start):
+            view = strip_ansi(buf[start:])
+            return all(n in view for n in needles)
+        def drain(wait_for=None, timeout=5.0, start=0):
             nonlocal buf
-            end = time.time() + timeout
-            while time.time() < end:
-                r, _, _ = select.select([master], [], [], 0.08)
+            needles = (wait_for,) if isinstance(wait_for, bytes) else (tuple(wait_for) if wait_for else ())
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                r, _, _ = select.select([master], [], [], 0.05)
                 if r:
                     try:
-                        buf += os.read(master, 8192)
+                        chunk = os.read(master, 8192)
                     except OSError:
                         break
-                    if wait_for and wait_for in buf[start:]:
-                        return
-        drain(b"oct 3.0.0", 3.0)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if needles and matched(needles, start):
+                        return True
+                elif proc.poll() is not None:
+                    break
+            return not needles or matched(needles, start)
+        assert drain((b"oct 3.0.0", b"? help"), 5.0), f"PTY {cols}x{rows} startup timeout: {strip_ansi(buf)!r}"
         for ch, expect in keys_seq:
             pos = len(buf)
             os.write(master, ch)
-            if expect:
-                drain(expect, 2.5, pos)
+            if expect is not None:
+                assert drain(expect, 5.0, pos), (
+                    f"PTY {cols}x{rows} timed out waiting for {expect!r} after {ch!r}: {strip_ansi(buf[pos:])!r}"
+                )
             else:
-                time.sleep(0.15)
-        rc = proc.wait(timeout=3)
+                drain(None, 5.0, pos)
+        rc = proc.wait(timeout=5)
         assert rc == 0, f"PTY {cols}x{rows} exited {rc}: {buf!r}"
         return buf
     finally:
-        if slave >= 0: os.close(slave)
+        if slave >= 0:
+            os.close(slave)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)
         os.close(master)
 
 # 80x24: verify compact footer has all items incl. "? help" + Edit screen shows "^S save" with zero clipping!
 b80 = strip_ansi(run_pty(80, 24, [
-    (b"e", b"Edit frontier"), (b"\x1b", None),
-    (b"?", b"Help"), (b"\x1b", None),
+    (b"e", (b"Edit frontier", b"Esc back")), (b"\x1b", b"? help"),
+    (b"?", (b"Help", b"Esc close")), (b"\x1b", b"? help"),
     (b"q", None),
 ]))
 for needle in (b"oct 3.0.0", b"Enter launch", b"Tab preset", b"e edit", b"M models", b"a auth", b"s sessions", b"? help", b"Edit frontier", b"^S", b"save", b"Help"):
@@ -912,14 +1007,14 @@ for needle in (b"oct 3.0.0", b"Enter launch", b"Tab preset", b"e edit", b"M mode
 
 # 100x30: exercise e (Edit), M (Custom Models + trailing '/' inline reject), a (Auth), s (Sessions), c (Doctor), q (Quit)
 b100 = strip_ansi(run_pty(100, 30, [
-    (b"e", b"Edit frontier"), (b"\x1b", None),
-    (b"M", b"Custom Models"),
-    (b"a", b"Add Custom Model"),
+    (b"e", (b"Edit frontier", b"Esc back")), (b"\x1b", b"? help"),
+    (b"M", (b"Custom Models", b"Esc back")),
+    (b"a", (b"Add Custom Model", b"Esc cancel")),
     (b"p1\t\tbad-model/\t\thttp://127.0.0.1:8080/v1/\x13", b"no leading/trailing /"),
-    (b"\x1b", b"Custom Models"), (b"\x1b", None),
-    (b"a", b"Auth & Credentials"), (b"\x1b", None),
-    (b"s", b"Sessions"), (b"\x1b", None),
-    (b"c", b"Doctor"), (b"\x1b", None),
+    (b"\x1b", (b"Custom Models", b"Esc back")), (b"\x1b", b"? help"),
+    (b"a", (b"Auth & Credentials", b"Esc back")), (b"\x1b", b"? help"),
+    (b"s", (b"Sessions", b"Esc back")), (b"\x1b", b"? help"),
+    (b"c", (b"Doctor", b"Summary:")), (b"\x1b", b"? help"),
     (b"q", None),
 ]))
 for needle in (b"Edit frontier", b"Custom Models", b"no leading/trailing /", b"Auth & Credentials", b"Sessions", b"Doctor"):
@@ -936,7 +1031,7 @@ orig_cj = cj_path.read_text(encoding="utf-8") if cj_path.is_file() else None
 try:
     cj_path.write_text("{corrupt-json", encoding="utf-8")
     os.chmod(cj_path, 0o600)
-    b_cor = strip_ansi(run_pty(100, 30, [(b"M", b"Custom Models"), (b"a", b"custom.json"), (b"\x1b", None), (b"q", None)]))
+    b_cor = strip_ansi(run_pty(100, 30, [(b"M", (b"Custom Models", b"Esc back")), (b"a", b"custom.json"), (b"\x1b", b"? help"), (b"q", None)]))
     assert b"custom.json" in b_cor, b_cor
 finally:
     if orig_cj is not None:
