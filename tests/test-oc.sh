@@ -226,14 +226,23 @@ mkdir "$CONF_CFG/AGENTS.md"
 rc=0; dir_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
 [[ "$rc" -ne 0 && ! -e "$CONF_CFG/AGENTS.md/AGENTS.md" ]] && grep -q 'is a directory' <<<"$dir_err" || fail "install.sh oc failed to reject AGENTS.md dir (rc=$rc): $dir_err"
 rmdir "$CONF_CFG/AGENTS.md"
+mkfifo "$CONF_CFG/AGENTS.md"
+rc=0; dry_link_fifo="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc --dry-run 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && -p "$CONF_CFG/AGENTS.md" ]] && grep -q 'not a regular file' <<<"$dry_link_fifo" || fail "install.sh oc --dry-run failed to reject AGENTS.md FIFO (rc=$rc): $dry_link_fifo"
+rc=0; link_fifo_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && -p "$CONF_CFG/AGENTS.md" ]] && grep -q 'not a regular file' <<<"$link_fifo_err" || fail "install.sh oc failed to reject AGENTS.md FIFO (rc=$rc): $link_fifo_err"
+rm -f "$CONF_CFG/AGENTS.md"
 rm -f "$CONF_CFG/opencode.jsonc"
 mkdir "$CONF_CFG/opencode.jsonc"
 rc=0; cfg_dir_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
 [[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$cfg_dir_err" || fail "install.sh oc failed to reject opencode.jsonc dir (rc=$rc): $cfg_dir_err"
 rmdir "$CONF_CFG/opencode.jsonc"
+rm -f "$CONF_CFG/AGENTS.md"
 mkfifo "$CONF_CFG/opencode.jsonc"
+rc=0; dry_cfg_fifo="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc --dry-run 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && -p "$CONF_CFG/opencode.jsonc" && ! -e "$CONF_CFG/AGENTS.md" && ! -L "$CONF_CFG/AGENTS.md" ]] && grep -q 'not a regular file' <<<"$dry_cfg_fifo" || fail "install.sh oc --dry-run failed to reject opencode.jsonc FIFO (rc=$rc): $dry_cfg_fifo"
 rc=0; cfg_fifo_err="$(OPENCODE_CONFIG_DIR="$CONF_CFG" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oc 2>&1)" || rc=$?
-[[ "$rc" -ne 0 ]] && grep -q 'not a regular file' <<<"$cfg_fifo_err" || fail "install.sh oc failed to reject opencode.jsonc FIFO (rc=$rc): $cfg_fifo_err"
+[[ "$rc" -ne 0 && -p "$CONF_CFG/opencode.jsonc" ]] && grep -q 'not a regular file' <<<"$cfg_fifo_err" || fail "install.sh oc failed to reject opencode.jsonc FIFO (rc=$rc): $cfg_fifo_err"
 rm -f "$CONF_CFG/opencode.jsonc"
 ok "install.sh PATH auto-detect, dangling symlink preservation, conflict safety, and --migrate-v1"
 
@@ -471,6 +480,19 @@ lvl, msg = run_case("url", 'echo "http://127.0.0.1:49374"; exit 0')
 assert lvl == "warn" and "http://127.0.0.1:49374" in msg and "--standalone" in msg
 lvl, msg = run_case("err", 'echo "error: socket failed" >&2; exit 1')
 assert lvl == "warn" and "exited 1" in msg and "socket failed" in msg
+
+seen_timeouts = {}
+orig_run = oc.subprocess.run
+def _rec_run(cmd, *args, **kwargs):
+    seen_timeouts[tuple(cmd[1:])] = kwargs.get("timeout")
+    return orig_run(cmd, *args, **kwargs)
+oc.subprocess.run = _rec_run
+try:
+    oc.collect_doctor_checks(cdir, ddir, sec_env)
+finally:
+    oc.subprocess.run = orig_run
+assert seen_timeouts.get(("--version",), 0) >= 10, seen_timeouts
+assert seen_timeouts.get(("service", "status"), 0) >= 10, seen_timeouts
 PY
 ok "doctor service status detects active daemon URLs and non-zero errors"
 

@@ -536,7 +536,7 @@ def collect_doctor_checks(
         checks.append(("fail", "opencode binary not found on PATH"))
     else:
         try:
-            p = subprocess.run([oc_bin, "--version"], capture_output=True, text=True, timeout=5)
+            p = subprocess.run([oc_bin, "--version"], capture_output=True, text=True, timeout=10)
             ver = (p.stdout or p.stderr).strip()
             m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
             ok_v = p.returncode == 0 and m is not None and int(m.group(1)) >= 2
@@ -563,7 +563,7 @@ def collect_doctor_checks(
     checks.extend(_perm_and_legacy_checks(cdir, ddir, sec_env))
     if oc_bin:
         try:
-            sp = subprocess.run([oc_bin, "service", "status"], capture_output=True, text=True, timeout=5)
+            sp = subprocess.run([oc_bin, "service", "status"], capture_output=True, text=True, timeout=10)
             st = ((sp.stdout or sp.stderr).strip().splitlines() or [""])[0].strip()
             if sp.returncode != 0:
                 checks.append(("warn", f"opencode service status exited {sp.returncode}" + (f": {st}" if st else "")))

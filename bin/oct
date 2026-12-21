@@ -842,7 +842,7 @@ def collect_doctor_checks(
         checks.append(("fail", "octet binary not found on PATH"))
     else:
         try:
-            p = subprocess.run([oct_bin, "--version"], capture_output=True, text=True, timeout=5)
+            p = subprocess.run([oct_bin, "--version"], capture_output=True, text=True, timeout=10)
             ver = (p.stdout or p.stderr).strip()
             m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
             ok_v = p.returncode == 0 and m is not None and (int(m.group(1)), int(m.group(2))) >= (0, 10)

@@ -109,17 +109,22 @@ rc=0; toml_dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CON
 [[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$toml_dir_err" || fail "install.sh oct failed to reject config.toml dir (rc=$rc): $toml_dir_err"
 rmdir "$CONF_HOME/.octet/config.toml"
 mkfifo "$CONF_HOME/.octet/config.toml"
+rc=0; dry_toml_fifo="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct --dry-run 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && -p "$CONF_HOME/.octet/config.toml" ]] && grep -q 'not a regular file' <<<"$dry_toml_fifo" || fail "install.sh oct --dry-run failed to reject config.toml FIFO (rc=$rc): $dry_toml_fifo"
 rc=0; toml_fifo_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
-[[ "$rc" -ne 0 ]] && grep -q 'not a regular file' <<<"$toml_fifo_err" || fail "install.sh oct failed to reject config.toml FIFO (rc=$rc): $toml_fifo_err"
+[[ "$rc" -ne 0 && -p "$CONF_HOME/.octet/config.toml" ]] && grep -q 'not a regular file' <<<"$toml_fifo_err" || fail "install.sh oct failed to reject config.toml FIFO (rc=$rc): $toml_fifo_err"
 rm -f "$CONF_HOME/.octet/config.toml"
 rm -f "$CONF_OCT/presets.jsonc"
 mkdir "$CONF_OCT/presets.jsonc"
 rc=0; pre_dir_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
 [[ "$rc" -ne 0 ]] && grep -q 'is a directory' <<<"$pre_dir_err" || fail "install.sh oct failed to reject presets.jsonc dir (rc=$rc): $pre_dir_err"
 rmdir "$CONF_OCT/presets.jsonc"
+rm -f "$CONF_HOME/.octet/config.toml"
 mkfifo "$CONF_OCT/presets.jsonc"
+rc=0; dry_pre_fifo="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct --dry-run 2>&1)" || rc=$?
+[[ "$rc" -ne 0 && -p "$CONF_OCT/presets.jsonc" && ! -e "$CONF_HOME/.octet/config.toml" ]] && grep -q 'not a regular file' <<<"$dry_pre_fifo" || fail "install.sh oct --dry-run failed to reject presets.jsonc FIFO (rc=$rc): $dry_pre_fifo"
 rc=0; pre_fifo_err="$(HOME="$CONF_HOME" OCT_CONFIG_DIR="$CONF_OCT" BIN_DIR="$CONF_BIN" "$REPO_DIR/install.sh" oct 2>&1)" || rc=$?
-[[ "$rc" -ne 0 ]] && grep -q 'not a regular file' <<<"$pre_fifo_err" || fail "install.sh oct failed to reject presets.jsonc FIFO (rc=$rc): $pre_fifo_err"
+[[ "$rc" -ne 0 && -p "$CONF_OCT/presets.jsonc" ]] && grep -q 'not a regular file' <<<"$pre_fifo_err" || fail "install.sh oct failed to reject presets.jsonc FIFO (rc=$rc): $pre_fifo_err"
 rm -f "$CONF_OCT/presets.jsonc"
 ok "install.sh oct dry-run, idempotency, conflict safety, symlink warning, and starter config copies"
 
@@ -299,7 +304,7 @@ assert v_notty["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_notty
 _, v_dis = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome)
 assert v_dis["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_dis
 (v_ohome / "config.toml").unlink()
-for hargs in (["--plain"], ["--print"], ["--headless"], ["--mode", "rpc"], ["--mode=rpc"], ["--mode", "json"], ["--mode=json"]):
+for hargs in (["--plain"], ["--print"], ["--headless"], ["--rpc"], ["--mode", "rpc"], ["--mode=rpc"], ["--mode", "json"], ["--mode=json"]):
     _, v_hl = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome, extra_args=hargs)
     assert v_hl["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", (hargs, v_hl)
 # --no-extensions enters solo without injecting --occams-lineup-json or duplicating --no-extensions
@@ -661,6 +666,18 @@ for name in ("AGENTS.md", "config.toml", "custom.json"):
 f_checks = oct_m.collect_doctor_checks(cdir, Path(sys.argv[3]), sec, {})
 for name in ("AGENTS.md", "config.toml", "custom.json"):
     assert any(lvl == "fail" and name in msg and "not a regular file" in msg for lvl, msg in f_checks), (name, f_checks)
+
+seen_timeouts = {}
+orig_run = oct_m.subprocess.run
+def _rec_run(cmd, *args, **kwargs):
+    seen_timeouts[tuple(cmd[1:])] = kwargs.get("timeout")
+    return orig_run(cmd, *args, **kwargs)
+oct_m.subprocess.run = _rec_run
+try:
+    oct_m.collect_doctor_checks(cdir, Path(sys.argv[2]), sec, {})
+finally:
+    oct_m.subprocess.run = orig_run
+assert seen_timeouts.get(("--version",), 0) >= 10, seen_timeouts
 PY
 ok "oct doctor (AGENTS.md drift/symlink/missing/dir/fifo -> bootstrap.sh --update, nlink, TOML fallback)"
 
