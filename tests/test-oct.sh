@@ -269,8 +269,20 @@ try:
     raise AssertionError("encode_lineup_payload should enforce 4 KiB limit")
 except ValueError as exc:
     assert "4096" in str(exc)
+
+# Auto-enable octet-voice when installed in interactive Team mode; skip on --no-voice and --plain/--print/--rpc
+v_ohome = tmp / "voice-ohome"
+(v_ohome / "extensions" / "octet-voice").mkdir(parents=True)
+(v_ohome / "extensions" / "octet-voice" / "extension.toml").write_text('name = "octet-voice"\n', encoding="utf-8")
+_, v_env = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome)
+assert v_env["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup,octet-voice", v_env
+_, v_off = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, voice=False)
+assert v_off["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_off
+for hflag in ("--plain", "--print", "--rpc"):
+    _, v_hl = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, extra_args=[hflag])
+    assert v_hl["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", (hflag, v_hl)
 PY
-ok "Team/Solo launch args, CLI edge fixes, blockers fail-fast, 4 KiB guard, and zero config mutation"
+ok "Team/Solo launch args, voice auto-default, CLI edge fixes, blockers fail-fast, 4 KiB guard, and zero config mutation"
 
 # 5. Provider four billing tags (sub/plan/local/api; openrouter-oauth -> api), metadata SSRF guard, avoid_families, muse-* / o1-o4 families
 python3 -B - "$REPO_DIR/bin/oct" "$TMP" <<'PY'

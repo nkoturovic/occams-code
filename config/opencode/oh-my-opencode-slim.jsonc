@@ -27,7 +27,7 @@
       "orchestrator": { "model": [{ "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
       "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
       "fixer":        { "model": [{ "id": "alibaba-token-plan/deepseek-v4.1-flash", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
-      "designer":     { "model": [{ "id": "alibaba-token-plan/qwen3.8-flash", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "designer":     { "model": [{ "id": "alibaba-token-plan/qwen3.8-flash", "variant": "xhigh" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
       "explorer":     { "model": [{ "id": "zai-coding-plan/glm-5.3-flash", "variant": "low" }, { "id": "alibaba-token-plan/qwen3.8-flash", "variant": "low" }, { "id": "deepseek/deepseek-flash", "variant": "low" }] }
     },
     // Single-key DeepSeek floating alias (v4.1 Flash > v4 Pro).

@@ -1162,7 +1162,7 @@ def _run_tui(cdir: Path, cwd: Path, env: Mapping[str, str], ohome: Path, sec_env
         )
 
     def _app(ui: tui.Frame) -> dict:
-        selected, solo, trust, mcp, voice, message = None, False, False, False, False, ""
+        selected, solo, trust, mcp, voice, message = None, False, False, False, "octet-voice" in _installed_extensions(ohome), ""
         footer = [("Enter", "launch"), ("Tab", "preset"), ("e", "edit"),
                   ("M", "models"), ("a", "auth"), ("s", "sessions"), ("?", "help")]
         help_items = [
@@ -1262,7 +1262,7 @@ def _has_flag(args: list[str], *names: str) -> bool:
 
 def plan_launch(
     cdir: Path, cwd: Path, env: dict[str, str], ohome: Path, *, preset: str | None = None, solo: bool = False,
-    trust: bool = False, safe: bool = False, mcp: bool = False, voice: bool = False,
+    trust: bool = False, safe: bool = False, mcp: bool = False, voice: bool | None = None,
     session: tuple[str, str] | None = None, extra_args: list[str] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     extra = list(extra_args or [])
@@ -1277,13 +1277,14 @@ def plan_launch(
     else:
         card = build_card_data(
             cdir, cwd, env, ohome, preset=preset, solo=False,
-            trust=trust, mcp=mcp, voice=voice, probe_local=True,
+            trust=trust, mcp=mcp, voice=bool(voice), probe_local=True,
         )
         if preset is not None and preset not in card["presets"]:
             raise ValueError(f"unknown preset '{preset}' (available: {', '.join(card['presets']) or 'none'})")
         if card["blockers"]:
             raise ValueError(card["blockers"][0])
-        exts = ["octet-subagents", "occams-lineup", *(["octet-mcp"] if mcp else []), *(["octet-voice"] if voice else [])]
+        use_voice = ("octet-voice" in card["exts"] and not _has_flag(extra, "--plain", "--print", "--rpc")) if voice is None else voice
+        exts = ["octet-subagents", "occams-lineup", *(["octet-mcp"] if mcp else []), *(["octet-voice"] if use_voice else [])]
         env["OCTET_EXTENSIONS"] = ",".join(exts)
         args.extend(["--extension-dir", str(repo_root() / "extensions")])
         lead = card["lead"] or {}
@@ -1312,7 +1313,7 @@ def main(argv: list[str]) -> int:
             f"oct {VERSION} — Occams Octet launcher, Launch Card TUI, and lineup editor\n\nUsage:\n"
             "  oct                                           Open Launch Card TUI (interactive TTY)\n"
             "  oct --go | -q                                 Launch default preset immediately\n"
-            "  oct [-p|--preset <name>] [--solo] [--trust] [--safe] [--mcp|--browser] [--voice]\n"
+            "  oct [-p|--preset <name>] [--solo] [--trust] [--safe] [--mcp|--browser] [--voice|--no-voice]\n"
             "      [-c] [-r [id]] [octet args...]\n"
             "  oct presets | use <preset> | doctor | init [args...]"
         )
@@ -1334,7 +1335,7 @@ def main(argv: list[str]) -> int:
         if not script.is_file():
             return _die(f"error: project-init script not found: {script}", 1)
         os.execvp("python3", ["python3", str(script), *argv[1:]])
-    preset, solo, trust, safe, mcp, voice, extra_args, i = None, False, False, False, False, False, [], 0
+    preset, solo, trust, safe, mcp, voice, extra_args, i = None, False, False, False, False, None, [], 0
     while i < len(argv):
         a = argv[i]
         if a == "--":
@@ -1358,6 +1359,8 @@ def main(argv: list[str]) -> int:
             mcp, i = True, i + 1
         elif a == "--voice":
             voice, i = True, i + 1
+        elif a == "--no-voice":
+            voice, i = False, i + 1
         elif a == "--go" or (a == "-q" and not extra_args):
             i += 1
         elif a == "-r" and i + 1 < len(argv) and not argv[i + 1].startswith("-") and _SESSION_ID_RE.fullmatch(argv[i + 1]):

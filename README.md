@@ -72,7 +72,7 @@ Both `oc` and `oct` share a single stdlib kernel:
 | `oct -p <preset>` | Launch Team mode with the named preset (pass `-- --print` for Octet print mode) |
 | `oct --solo` | Launch pure native Octet with `--no-extensions` |
 | `oct --trust` / `--safe` | Pass `--workspace-trusted` or `--safe-mode` |
-| `oct --mcp` / `--browser` / `--voice` | Include `octet-mcp` and/or `octet-voice` in `OCTET_EXTENSIONS` |
+| `oct --mcp` / `--browser` / `--voice` / `--no-voice` | Include `octet-mcp`, or toggle `octet-voice` (auto-enabled in interactive Team mode when installed) |
 | `oct -c` / `oct -r [id]` | Continue latest workspace session or resume session picker / ID |
 | `oct presets` | Print presets, resolved fallback models with billing tags, and cross-family review status |
 | `oct use <preset>` | Atomically switch default `"preset"` in `presets.jsonc` (preserves comments) |
