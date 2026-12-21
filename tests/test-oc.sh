@@ -57,7 +57,7 @@ ok "install.sh dry-run, symlink-only layout, idempotency, --copy rejected, and -
 help_out="$(oc --help)"
 grep -q "oc presets" <<<"$help_out" || fail "oc --help missing presets"
 grep -q "oc --go" <<<"$help_out" || fail "oc --help missing --go"
-[[ "$(oc --version)" == "oc 3.0.0" ]] || fail "oc --version mismatch: $(oc --version)"
+[[ "$(oc --version)" == "oc 3.0.1" ]] || fail "oc --version mismatch: $(oc --version)"
 out="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" oc presets)"
 for p in frontier plans deepseek openrouter api-max; do
   grep -q "$p" <<<"$out" || fail "missing preset $p in: $out"
@@ -70,7 +70,7 @@ grep -Eq '^  deepseek.*same!$' <<<"$out" || fail "deepseek should show same! rev
 out_env="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" OPENAI_API_KEY=sk-test DEEPSEEK_API_KEY=sk-ds oc presets)"
 grep -Eq '^\* frontier.*openai/gpt-6\.3-astra#high \(api\) \(\+2\).*deepseek/deepseek-flash#high \(api\) \(\+2\).*cross$' <<<"$out_env" || fail "oc presets did not resolve ready fallback with billing tags: $out_env"
 ! grep -Fq 'api$' <<<"$out_env" || fail "oc presets should never emit api$: $out_env"
-ok "oc --help, --version (3.0.0), and 5 starter presets (with billing tags, ! mark, REVIEW)"
+ok "oc --help, --version (3.0.1), and 5 starter presets (with billing tags, ! mark, REVIEW)"
 
 # 3. oc use <valid> preserves comments/nested keys; <invalid> fails without modifying
 oc use plans >/dev/null
@@ -127,6 +127,7 @@ ok "oc --solo, --solo -p, unknown -p, and --server conflict guards"
 # 7. Subcommand --standalone handling (local-only vs 2-level, global flags, --completions=)
 : > "$TRACE"
 oc service status
+oc acp
 oc debug paths
 oc plugin add foo
 oc debug agents >/dev/null
@@ -137,6 +138,7 @@ oc debug --print-logs agents >/dev/null
 oc --log-level=debug debug --print-logs config >/dev/null
 oc --completions=bash
 grep -q '^ARGS:service status|' "$TRACE" || fail "service status injected --standalone"
+grep -q '^ARGS:acp|' "$TRACE" || fail "acp injected --standalone (unsupported in opencode v2.6.6)"
 grep -q '^ARGS:debug paths|' "$TRACE" || fail "debug paths injected --standalone"
 grep -q '^ARGS:plugin add foo|' "$TRACE" || fail "plugin add injected --standalone"
 grep -q '^ARGS:debug agents --standalone|' "$TRACE" || fail "debug agents missing --standalone"
@@ -289,6 +291,10 @@ assert oc.should_launch_tui(["--solo"], {"TERM": "xterm-256color"}, True) is Fal
 assert oc.plan_launch_args([], session_id="ses_abc123") == ["--standalone", "-s", "ses_abc123"]
 assert oc.apply_launch_env({"OH_MY_OPENCODE_SLIM_DISABLE": "1"}, preset="openai", solo=False, from_tui=True) == {"OH_MY_OPENCODE_SLIM_PRESET": "openai"}
 assert oc.apply_launch_env({"OH_MY_OPENCODE_SLIM_PRESET": "openai"}, preset=None, solo=True, from_tui=True) == {"OH_MY_OPENCODE_SLIM_DISABLE": "1"}
+# CLI -p clears inherited DISABLE; CLI --solo clears inherited PRESET; bare --go preserves inherited env
+assert oc.apply_launch_env({"OH_MY_OPENCODE_SLIM_DISABLE": "1"}, preset="plans", solo=False, from_tui=False) == {"OH_MY_OPENCODE_SLIM_PRESET": "plans"}
+assert oc.apply_launch_env({"OH_MY_OPENCODE_SLIM_PRESET": "plans"}, preset=None, solo=True, from_tui=False) == {"OH_MY_OPENCODE_SLIM_DISABLE": "1"}
+assert oc.apply_launch_env({"OH_MY_OPENCODE_SLIM_DISABLE": "1"}, preset=None, solo=False, from_tui=False) == {"OH_MY_OPENCODE_SLIM_DISABLE": "1"}
 PY
 ok "oc --go/-q bypass, lazy curses check, and TUI gate + launch planner"
 
@@ -674,13 +680,43 @@ assert core.check_cross_family({"family": "openai"}, [], reviewer_role="oracle",
 assert core.check_cross_family({"family": "deepseek"}, [{"role": "oracle", "family": "deepseek"}, {"role": "fixer", "family": "deepseek"}], reviewer_role="oracle", impl_role="fixer") == (False, "Same-family review: deepseek matches lead & fixer")
 assert core.check_cross_family({"family": "qwen"}, [{"role": "reviewer", "family": "zai"}, {"role": "implementer", "family": "deepseek"}]) == (True, "Cross-family (zai vs qwen/deepseek)")
 
-# fmt_age sec / ms / ns
+# fmt_age sec / ms / ns + non-numeric / NaN guards
 now_s = 1_790_000_000
 assert core.fmt_age(now_s - 30, now_s) == "just now"
 assert core.fmt_age((now_s - 3600) * 1000, now_s) == "1h"
 assert core.fmt_age((now_s - 7200) * 1_000_000_000, now_s) == "2h"
+assert core.fmt_age("2026-01-01", now_s) == "-" and core.fmt_age(float("nan"), now_s) == "-" and core.fmt_age(True, now_s) == "-"
 
-# is_local_url + validate_model_id + validate_endpoint_url SSRF
+# load_secrets last-line-wins within file (while preserving caller precedence)
+rot_env = tmp / "rot-env"
+rot_env.write_text('export K1="old"\nexport K1="new"\nexport K2="file"\n', encoding="utf-8")
+env_rot = {"K2": "caller"}
+core.load_secrets(rot_env, env_rot)
+assert env_rot == {"K1": "new", "K2": "caller"}, env_rot
+
+# parse_jsonc single-line comment spacing + duplicate-key splice + set_default_preset error contract + resolve_preset_target non-dict
+try:
+    core.parse_jsonc("[1/*c*/2]")
+    raise AssertionError("single-line block comment glued tokens")
+except ValueError:
+    pass
+u_dup = core.splice_jsonc_path('{"a": 1, "b": 2, "a": 3}', ("c",), 4)
+assert core.parse_jsonc(u_dup) == {"a": 3, "b": 2, "c": 4}, u_dup
+u_dup_del = core.splice_jsonc_path('{"a": 1, "b": 2, "a": 3,}', ("b",), delete=True)
+assert core.parse_jsonc(u_dup_del) == {"a": 3}, u_dup_del
+bad_dp = tmp / "corrupt-presets.jsonc"
+bad_dp.write_text("{broken", encoding="utf-8")
+ok_dp, err_dp = core.set_default_preset(bad_dp, "a")
+assert ok_dp is False and "corrupt-presets.jsonc" in err_dp, (ok_dp, err_dp)
+ok_dir, err_dir = core.set_default_preset(tmp, "a")
+assert ok_dir is False and "config not found" in err_dir, (ok_dir, err_dir)
+gp_t, pp_t = tmp / "g-pres.jsonc", tmp / "p-pres.jsonc"
+gp_t.write_text('{"preset": "foo", "presets": {"foo": {"orchestrator": {"model": "a/b"}}}}', encoding="utf-8")
+pp_t.write_text('{"presets": {"foo": null}}', encoding="utf-8")
+tp_r, sc_r, pd_r, er_r = core.resolve_preset_target(gp_t, pp_t, "foo")
+assert tp_r == gp_t and sc_r == "global" and isinstance(pd_r, dict) and er_r is None, (tp_r, sc_r, pd_r, er_r)
+
+# is_local_url + validate_model_id + validate_endpoint_url SSRF (incl. WHATWG backslash, 6to4/Teredo/NAT64/SIIT, metadata subdomain, malformed IPv6)
 assert core.is_local_url("http://127.0.0.1:18010/v1") is True
 assert core.is_local_url("http://localhost:8080/v1") is True
 assert core.is_local_url("http://100.64.12.34:8000/v1") is True
@@ -689,7 +725,12 @@ assert core.is_local_url("http://gpu-01.ts.net:8010/v1") is True
 assert core.is_local_url("http://box.lan:8010/v1") is True
 for meta_u in (
     "http://169.254.169.254/latest", "http://100.100.100.200/latest",
-    "http://metadata.google.internal/v1", "http://2852039166/latest/meta-data",
+    "http://metadata.google.internal/v1", "http://sub.metadata.google.internal/v1",
+    "http://169.254.169.254\\latest\\meta-data", "http://169.254.169.254\\foo.local",
+    "http://metadata.google.internal\\computeMetadata\\v1", "http://[bad/v1",
+    "http://[2002:a9fe:a9fe::1]/v1", "http://[64:ff9b::169.254.169.254]/v1",
+    "http://[::ffff:0:169.254.169.254]/v1", "http://[2001:0:4136:e378:8000:63bf:5601:5601]/v1",
+    "http://2852039166/latest/meta-data",
     "http://0xa9fea9fe/latest/meta-data", "http://0251.0376.0251.0376/latest/meta-data",
     "http://169.254.43518/latest/meta-data", "http://[::169.254.169.254]/v1",
     "http://[fe80::1]/v1", "http://[fe80::1%25eth0]/v1",
@@ -708,13 +749,19 @@ assert core.validate_endpoint_url("https://api.example.com/v1")[0] is True
 for bad_u in (
     "ftp://127.0.0.1/v1", "http://user:pw@127.0.0.1:8000/v1",
     "http://169.254.169.254/latest/meta-data", "http://100.100.100.200/v1",
-    "http://metadata.google.internal/computeMetadata/v1", "http://[fd00:ec2::254]/v1",
+    "http://metadata.google.internal/computeMetadata/v1", "http://sub.metadata.google.internal/v1",
+    "http://169.254.169.254\\latest\\meta-data", "http://metadata.google.internal\\computeMetadata\\v1",
+    "http://[bad/v1", "http://[2002:a9fe:a9fe::1]/v1",
+    "http://[64:ff9b::169.254.169.254]/v1", "http://[::ffff:0:169.254.169.254]/v1",
+    "http://[2001:0:4136:e378:8000:63bf:5601:5601]/v1", "http://[fd00:ec2::254]/v1",
     "http://[::ffff:169.254.169.254]/v1", "http://2852039166/latest/meta-data",
     "http://0xa9fea9fe/latest/meta-data", "http://0251.0376.0251.0376/latest/meta-data",
     "http://169.254.43518/latest/meta-data", "http://[::169.254.169.254]/v1",
     "http://[fe80::1]/v1", "http://[fe80::1%25eth0]/v1",
 ):
     assert core.validate_endpoint_url(bad_u)[0] is False, f"should block {bad_u}"
+assert core.probe_strata("http://[bad/v1") is None
+assert core.eval_strata([{"role": "lead", "provider": "p", "model": "m"}], {"p": "http://[bad/v1"}) == ([], [])
 
 # probe_strata mock loopback server (idle / busy / mismatch / no-redirect / scheme / offline)
 payload = {"service": "strata", "model": "qwen3.8-flash-next-unsloth-ud-q6_k_xl", "loaded": True,
@@ -815,8 +862,8 @@ class FakeWin:
     def text(self):
         return "\n".join(s for _, _, s, _ in self.drawn)
 
-# cells() wide chars + combining marks
-assert tui.cells("界") == 2 and tui.cells("a界b") == 4 and tui.cells("e\u0301") == 1
+# cells() wide chars + combining marks + zero-width Cf/Mn/Me
+assert tui.cells("界") == 2 and tui.cells("a界b") == 4 and tui.cells("e\u0301") == 1 and tui.cells("e\ufe0f\u200d") == 1
 assert tui.clip("a界界b", 5) == "a界…"
 
 # Incremental UTF-8 split across -1 & KEY_RESIZE + invalid byte recovery + Backspace/Delete/Ctrl-U/Ctrl-W + CSI/bracketed-paste drain
@@ -832,6 +879,9 @@ seq = [
 f = tui.Frame(FakeWin(24, 80, seq), no_color=True)
 got = [f.key() for _ in range(14)]
 assert got == ["Resize", "界", "x", "Backspace", "Backspace", "Backspace", "Delete", "Ctrl-S", "Ctrl-G", "Ctrl-U", "Ctrl-W", "h", "i", "Esc"], got
+# Double-Esc returns Esc (does not swallow both)
+f_dbl = tui.Frame(FakeWin(24, 80, [27, 27, ord("x")]), no_color=True)
+assert f_dbl.key() == "Esc" and f_dbl.key() == "x"
 
 # TextInput edit operations
 ti = tui.TextInput("hello world")
@@ -844,12 +894,12 @@ assert ti.handle("End") and ti.handle("Ctrl-U") and ti.value == ""
 footer = [("Enter", "launch"), ("Tab", "preset"), ("e", "edit"), ("M", "models"), ("a", "auth"), ("s", "sessions"), ("?", "help")]
 w80 = FakeWin(24, 80)
 f80 = tui.Frame(w80, no_color=True)
-iw, ih = f80.chrome("oc 3.0.0 · frontier", "✓ Ready", 0, footer)
+iw, ih = f80.chrome("oc 3.0.1 · frontier", "✓ Ready", 0, footer)
 assert (iw, ih) == (76, 18) and "?" in w80.text() and "help" in w80.text()
 
 w60 = FakeWin(16, 60)
 f60 = tui.Frame(w60, no_color=True)
-iw60, ih60 = f60.chrome("oc 3.0.0 · frontier", "✓ Ready", 0, footer)
+iw60, ih60 = f60.chrome("oc 3.0.1 · frontier", "✓ Ready", 0, footer)
 assert (iw60, ih60) == (58, 12) and "?" in w60.text() and "help" in w60.text()
 
 w_tiny = FakeWin(12, 50, [10, ord("d"), ord("e"), ord("M"), ord("a"), ord("q")])
@@ -881,8 +931,15 @@ for ch in "deep":
 assert lst.matches == [1] and lst.selected == 1
 assert lst.handle("Enter") and not lst.editing and lst.selected == 1
 assert lst.handle("/") and lst.handle("Esc") and len(lst.matches) == 2
+# List.select() clears locked / filter on Esc before exiting, and List.draw(height=1) with filter stays in bounds
+lst_sel = tui.List([("alpha",), ("beta",)])
+sel_win = FakeWin(24, 80, [ord("/"), ord("z"), ord("z"), 10, 27, -1, 10])  # /zz Enter (0 matches), Esc clears, Enter selects 0
+assert lst_sel.select(tui.Frame(sel_win, no_color=True), "Pick") == 0
+lst_h1 = tui.List([("alpha",)])
+lst_h1.filter = tui.TextInput("zzz")
+lst_h1.draw(FakeWin(4, 40), 2, 0, 38, 1)  # would OOB-assert if writing row 3
 
-# Picker Tab toggle, Left/Right variant cycle, Enter select, variant_label parameterization
+# Picker Tab toggle, Left/Right variant cycle, Enter select, variant_label parameterization, Esc clears locked filter
 items = [
     {"id": "openai/gpt-6.3-astra", "provider": "openai", "badge": "sub", "ready": True, "detail": ""},
     {"id": "anthropic/claude-opus-5-5", "provider": "anthropic", "badge": "api", "ready": False, "detail": ""},
@@ -893,6 +950,9 @@ pk = tui.Picker(items)
 assert pk.ready_only is True and len(pk.visible) == 1
 picked = pk.run(pk_f, "Pick Model")
 assert picked == ("anthropic/claude-opus-5-5", "medium"), picked
+
+pk_esc_win = FakeWin(24, 80, [ord("/"), ord("z"), 10, 27, -1, 10])  # locked /z -> Esc clears -> Enter picks openai
+assert tui.Picker(items).run(tui.Frame(pk_esc_win, no_color=True), "Pick") == ("openai/gpt-6.3-astra", "")
 
 pk_r_win = FakeWin(24, 80, [ord("q")])
 pk_r = tui.Picker(items, variant_label="reason")
@@ -928,7 +988,7 @@ for rows_sz, cols_sz in ((14, 56), (24, 80)):
     ew = FakeWin(rows_sz, cols_sz, [ord("q")])
     ef = tui.Frame(ew, no_color=True)
     tui.edit_lineup(
-        ef, "oc 3.0.0", "frontier", "global", "slim.jsonc", roles_5, "variant", {},
+        ef, "oc 3.0.1", "frontier", "global", "slim.jsonc", roles_5, "variant", {},
         render_fn=lambda: (rows_5, False, "Same-family review: deepseek matches lead", ["openai"]),
         on_edit=lambda *_: False, validate_name=lambda *_: None, save_fn=lambda *_: None,
         can_delete=lambda: True, on_delete=lambda n: n, on_reload=lambda _: False,
@@ -1007,6 +1067,22 @@ cy_str = oc._cycle_role_variant({"model": ["openai/gpt-6.3-astra", "deepseek/dee
 assert cy_str["model"][0] == "openai/gpt-6.3-astra" and cy_str["model"][1] == {"id": "deepseek/deepseek-flash", "variant": "xhigh"}, cy_str
 cy_clamp = oc._cycle_role_variant({"model": [{"id": "deepseek/deepseek-flash", "variant": "low"}]}, 9, oc.DEFAULT_VARIANTS, 1)
 assert cy_clamp["model"][0]["variant"] == "medium", cy_clamp
+# Fallback variant preservation in _set_role_primary and _cycle_role_variant (plus blank-entry index alignment & 2->1 scalar collapse)
+sp_dict = oc._set_role_primary(
+    {"model": ["openai/gpt-6.3-astra", {"id": "meta/muse-spark-1.3", "variant": "low"}, "deepseek/deepseek-flash"], "variant": "high"},
+    "anthropic/claude-opus-5-5", "xhigh",
+)
+assert oc.parse_candidates(sp_dict) == [
+    ("anthropic", "claude-opus-5-5", "xhigh", "anthropic/claude-opus-5-5"),
+    ("meta", "muse-spark-1.3", "low", "meta/muse-spark-1.3"),
+    ("deepseek", "deepseek-flash", "high", "deepseek/deepseek-flash"),
+], sp_dict
+sp_col = oc._set_role_primary({"model": ["openai/a", "deepseek/b"], "variant": "high"}, "deepseek/b", "low")
+assert sp_col == {"model": "deepseek/b", "variant": "low"}, sp_col
+cy_dict_dv = oc._cycle_role_variant({"model": [{"id": "openai/a"}, {"id": "deepseek/b"}], "variant": "high"}, 0, oc.DEFAULT_VARIANTS, 1)
+assert oc.parse_candidates(cy_dict_dv) == [("openai", "a", "xhigh", "openai/a"), ("deepseek", "b", "high", "deepseek/b")], cy_dict_dv
+cy_blank = oc._cycle_role_variant({"model": ["", "deepseek/deepseek-flash"], "variant": "low"}, 0, oc.DEFAULT_VARIANTS, 1)
+assert oc.parse_candidates(cy_blank) == [("deepseek", "deepseek-flash", "medium", "deepseek/deepseek-flash")], cy_blank
 # _append_fallback preserves non-empty picked[1] variant even on string-only chain
 assert oc._append_fallback(["openai/gpt-6.3-astra"], "deepseek/deepseek-flash", "low") == {"id": "deepseek/deepseek-flash", "variant": "low"}
 assert oc._append_fallback(["openai/gpt-6.3-astra"], "deepseek/deepseek-flash", "") == "deepseek/deepseek-flash"
@@ -1092,6 +1168,21 @@ assert q_m["compatibility"] == {"reasoningField": "reasoning_content"}
 assert q_m["variants"][0]["id"] == "xhigh" and q_m["capabilities"]["temperature"] is True
 assert d_oc["providers"]["local-gpu-local"]["settings"]["chunkTimeout"] == 240000
 assert d_oc["providers"]["my-box"]["settings"]["apiKey"] == "{env:MY_BOX_KEY}"
+# Clearing auth to "" removes {env:...} apiKey; editing removes stale camelCase baseUrl; orig_mid renames preserving compatibility
+oc.save_custom_model(oc_file, "my-box", "llama-4", base_url="http://127.0.0.1:9000/v1", auth="", context=131072, output=32768)
+assert "apiKey" not in oc.parse_jsonc(oc_file.read_text())["providers"]["my-box"]["settings"]
+oc.save_custom_model(oc_file, "local-gpu-local", "qwen3.8-renamed", orig_mid="qwen3.8-flash-next", name="Qwen Renamed", base_url="http://127.0.0.1:18010/v1", auth="none", context=524288, output=131072, vision=True, reasoning=True)
+d_ren = oc.parse_jsonc(oc_file.read_text())["providers"]["local-gpu-local"]["models"]
+assert "qwen3.8-renamed" in d_ren and "qwen3.8-flash-next" not in d_ren and d_ren["qwen3.8-renamed"]["compatibility"] == {"reasoningField": "reasoning_content"}
+oc.save_custom_model(oc_file, "local-gpu-local", "qwen3.8-flash-next", orig_mid="qwen3.8-renamed", name="Qwen3.8 Updated", base_url="http://127.0.0.1:18010/v1", auth="none", context=524288, output=131072, vision=True, reasoning=True)
+# Doctor handles non-list plugins & non-string preset cleanly without crashing
+bad_doc_dir = tmp / "bad-doc-cfg"
+bad_doc_dir.mkdir()
+(bad_doc_dir / "opencode.jsonc").write_text('{"plugins": null}', encoding="utf-8")
+(bad_doc_dir / "oh-my-opencode-slim.jsonc").write_text('{"preset": [], "presets": {"a": null}}', encoding="utf-8")
+bad_chk = oc.collect_doctor_checks(bad_doc_dir, ddir, tmp / "no-sec")
+assert any(lvl == "fail" and "opencode.jsonc" in msg for lvl, msg in bad_chk), bad_chk
+assert any(lvl == "fail" and "oh-my-opencode-slim.jsonc" in msg for lvl, msg in bad_chk), bad_chk
 
 # Delete custom model + verify find_model_references
 assert oc.find_model_references(cdir, tmp, "deepseek/deepseek-flash")
@@ -1190,7 +1281,7 @@ for rows, cols in ((30, 100), (24, 80), (16, 60)):
                 buf += chunk
             except OSError:
                 break
-        if not sent_q and b"oc 3.0.0" in buf:
+        if not sent_q and b"oc 3.0.1" in buf:
             os.write(master, b"q")
             sent_q = True
         if p.poll() is not None:
@@ -1200,7 +1291,7 @@ for rows, cols in ((30, 100), (24, 80), (16, 60)):
         p.wait(timeout=2)
     os.close(master)
     assert p.returncode == 0, f"PTY {cols}x{rows} failed rc={p.returncode}"
-    assert b"oc 3.0.0" in buf and b"help" in buf, f"PTY {cols}x{rows} missing expected chrome: {buf[:400]!r}"
+    assert b"oc 3.0.1" in buf and b"help" in buf, f"PTY {cols}x{rows} missing expected chrome: {buf[:400]!r}"
 
 # Interactive PTY navigation walk-through: Tab -> h (prev preset, NOT Doctor!) -> c (Doctor) -> Esc -> ? -> Esc -> e -> Esc -> M -> Esc -> q
 master, slave = pty.openpty()

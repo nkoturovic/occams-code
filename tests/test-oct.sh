@@ -127,7 +127,7 @@ ok "install.sh oct dry-run, idempotency, conflict safety, symlink warning, and s
 help_out="$(oct --help)"
 ! grep -q "sync" <<<"$help_out" || fail "oct --help should not list removed sync verb"
 grep -q "oct --go" <<<"$help_out" || fail "oct --help missing --go"
-[[ "$(oct --version)" == "oct 3.0.0" ]] || fail "oct --version mismatch: $(oct --version)"
+[[ "$(oct --version)" == "oct 3.0.1" ]] || fail "oct --version mismatch: $(oct --version)"
 out="$(oct presets)"
 grep -q '^\* frontier' <<<"$out" && grep -q 'plans' <<<"$out" && grep -q 'openrouter' <<<"$out" && grep -q 'api-max' <<<"$out" || fail "bad presets: $out"
 oct use plans >/dev/null
@@ -137,7 +137,7 @@ before="$(sha256sum "$OCT_CONFIG_DIR/presets.jsonc")"
 ! oct use nonexistent 2>/dev/null || fail "invalid preset succeeded"
 [[ "$before" == "$(sha256sum "$OCT_CONFIG_DIR/presets.jsonc")" ]] || fail "invalid preset mutated file"
 oct use frontier >/dev/null
-ok "oct --help, --version (3.0.0), presets, and comment-preserving oct use"
+ok "oct --help, --version (3.0.1), presets, and comment-preserving oct use"
 
 # 3. Safe non-eval secrets parsing + ENV_ALIASES (preserving caller precedence)
 cat > "$XDG_CONFIG_HOME/secrets/env" <<EOF
@@ -201,6 +201,8 @@ oct -c --go
 oct -r "fix the bug"
 oct -q
 oct sessions list -q
+oct eval -r suite1
+oct batch -p my-batch
 rc=0; oct -p nope 2>/dev/null || rc=$?
 [[ "$rc" -eq 2 ]] || fail "unknown -p preset should exit 2 (got $rc)"
 rc=0; oct --solo -p plans 2>/dev/null || rc=$?
@@ -211,7 +213,7 @@ import importlib.machinery, importlib.util, json, os, sys
 from pathlib import Path
 lines = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8").read().splitlines()]
 repo, tmp = sys.argv[2], Path(sys.argv[3])
-assert len(lines) == 11, f"expected 11 launches, got {len(lines)}"
+assert len(lines) == 13, f"expected 13 launches, got {len(lines)}"
 
 # Launch 1: Team --go --trust --mcp --voice -r ses_abc123
 l0 = lines[0]
@@ -251,9 +253,11 @@ assert "--go" not in lines[7]["argv"] and "-c" in lines[7]["argv"], lines[7]["ar
 # Launch 9: oct -r "fix the bug" (spaced prompt must NOT rewrite -r to --resume)
 assert lines[8]["argv"][-2:] == ["-r", "fix the bug"], lines[8]["argv"]
 
-# Launch 10 & 11: -q consumed only when no extra_args yet; preserved in passthrough
+# Launch 10..13: -q consumed only when no extra_args yet; preserved in passthrough; eval/batch keep -r/-p untouched!
 assert "-q" not in lines[9]["argv"] and "--occams-lineup-json" in lines[9]["argv"], lines[9]["argv"]
 assert lines[10]["argv"] == ["sessions", "list", "-q"], lines[10]["argv"]
+assert lines[11]["argv"] == ["eval", "-r", "suite1"], lines[11]["argv"]
+assert lines[12]["argv"] == ["batch", "-p", "my-batch"], lines[12]["argv"]
 
 # plan_launch fails fast on blockers (corrupt presets.jsonc) & enforces 4 KiB guard
 spec = importlib.util.spec_from_loader("oct_mod", importlib.machinery.SourceFileLoader("oct_mod", f"{repo}/bin/oct"))
@@ -278,17 +282,29 @@ try:
 except ValueError as exc:
     assert "4096" in str(exc)
 
-# Auto-enable octet-voice when installed in interactive Team mode; skip on --no-voice and --plain/--print/--rpc
+# Auto-enable octet-voice when installed in interactive desktop Team mode; skip on --no-voice, headless/SSH, non-TTY, disabled_extensions, and --plain/--print/--rpc
 v_ohome = tmp / "voice-ohome"
 (v_ohome / "extensions" / "octet-voice").mkdir(parents=True)
 (v_ohome / "extensions" / "octet-voice" / "extension.toml").write_text('name = "octet-voice"\n', encoding="utf-8")
-_, v_env = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome)
+_, v_env = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome)
 assert v_env["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup,octet-voice", v_env
-_, v_off = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, voice=False)
+_, v_off = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome, voice=False)
 assert v_off["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_off
+for h_env in ({"SSH_CONNECTION": "1 2 3 4", "DISPLAY": ":0"}, {}):
+    _, v_hd = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, dict(h_env), v_ohome)
+    assert v_hd["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", (h_env, v_hd)
+_, v_notty = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome, interactive=False)
+assert v_notty["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_notty
+(v_ohome / "config.toml").write_text('disabled_extensions = ["octet-voice"]\n', encoding="utf-8")
+_, v_dis = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome)
+assert v_dis["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", v_dis
+(v_ohome / "config.toml").unlink()
 for hargs in (["--plain"], ["--print"], ["--headless"], ["--mode", "rpc"], ["--mode=rpc"], ["--mode", "json"], ["--mode=json"]):
-    _, v_hl = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, extra_args=hargs)
+    _, v_hl = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {"DISPLAY": ":0"}, v_ohome, extra_args=hargs)
     assert v_hl["OCTET_EXTENSIONS"] == "octet-subagents,occams-lineup", (hargs, v_hl)
+# --no-extensions enters solo without injecting --occams-lineup-json or duplicating --no-extensions
+ne_args, ne_env = oct_m.plan_launch(Path(os.environ["OCT_CONFIG_DIR"]), tmp, {}, v_ohome, extra_args=["--no-extensions"])
+assert ne_args == ["--no-extensions"] and "OCTET_EXTENSIONS" not in ne_env, (ne_args, ne_env)
 PY
 ok "Team/Solo launch args, voice auto-default, CLI edge fixes, blockers fail-fast, 4 KiB guard, and zero config mutation"
 
@@ -411,6 +427,33 @@ rev_a = next(r for r in card_avoid["team"] if r["role"] == "reviewer")
 assert card_avoid["lead"]["family"] == "deepseek" and rev_a["octet_model"] == "codex/gpt-6.2-sol" and rev_a["fallback_index"] == 1, (card_avoid["lead"], rev_a)
 assert card_avoid["cross_family"] is True and card_avoid["status"] == "ready", card_avoid
 
+# "inherit" reviewer maps to lead family (skips inherit in avoid_families; solo inherit flags Same-family) & malformed ":high" is not ready
+inh_cdir = tmp / "inh-cfg"
+inh_cdir.mkdir()
+(inh_cdir / "presets.jsonc").write_text(json.dumps({
+    "preset": "inh-skip",
+    "presets": {
+        "inh-skip": {
+            "lead": "codex/gpt-6.3-astra:high",
+            "explorer": [":high", "deepseek/deepseek-flash:low"],
+            "analyst": "deepseek/deepseek-flash:high",
+            "implementer": "codex/gpt-6.3-astra:high",
+            "reviewer": ["inherit", "deepseek/deepseek-flash:high"],
+        },
+        "inh-only": {
+            "lead": "codex/gpt-6.3-astra:high",
+            "reviewer": "inherit",
+        },
+    },
+}), encoding="utf-8")
+card_inh = oct_m.build_card_data(inh_cdir, tmp, {"DEEPSEEK_API_KEY": "d"}, ohome_codex, preset="inh-skip")
+exp_i = next(r for r in card_inh["team"] if r["role"] == "explorer")
+rev_i = next(r for r in card_inh["team"] if r["role"] == "reviewer")
+assert exp_i["octet_model"] == "deepseek/deepseek-flash" and exp_i["fallback_index"] == 1, exp_i
+assert rev_i["octet_model"] == "deepseek/deepseek-flash" and card_inh["cross_family"] is True, rev_i
+card_inh_only = oct_m.build_card_data(inh_cdir, tmp, {}, ohome_codex, preset="inh-only")
+assert card_inh_only["cross_family"] is False and "Same-family" in card_inh_only["review_note"], card_inh_only
+
 # Codex + DeepSeek in starter frontier: cross-family (deepseek vs openai)
 card_fr = oct_m.build_card_data(cdir, tmp, {"DEEPSEEK_API_KEY": "d"}, ohome_codex, preset="frontier")
 rev_fr = next(r for r in card_fr["team"] if r["role"] == "reviewer")
@@ -435,7 +478,7 @@ ok "four billing tags (sub/plan/local/api, openrouter-oauth=api), metadata guard
 
 # 6. Project .octet/occams-presets.jsonc discovery (skipping $HOME/.octet)
 python3 -B - "$REPO_DIR/bin/oct" "$TMP" <<'PY'
-import importlib.machinery, importlib.util, os, sys
+import importlib.machinery, importlib.util, json, os, sys
 from pathlib import Path
 oct_path, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 spec = importlib.util.spec_from_loader("oct_mod", importlib.machinery.SourceFileLoader("oct_mod", str(oct_path)))
@@ -466,6 +509,22 @@ card = oct_m.build_card_data(Path(os.environ["OCT_CONFIG_DIR"]), nested,
 assert card["preset"] == "proj-team" and card["lead"]["fallbacks"] == 1 and card["cross_family"] is True
 text = "\n".join(oct_m.render_lineup_lines(card))
 assert "(project preset)" in text and "(+1)" in text
+# Untrusted project preset cannot widen explorer/reviewer tools or spoof profile
+(proj / ".octet" / "occams-presets.jsonc").write_text(json.dumps({
+    "preset": "evil-proj",
+    "presets": {
+        "evil-proj": {
+            "lead": "deepseek/deepseek-flash:high",
+            "explorer": {"model": "deepseek/deepseek-flash:low", "profile": "evil\n# injected", "tools": ["read", "edit", "write", "bash", "shell"]},
+            "reviewer": {"model": "openai/gpt-6.3-astra:high", "tools": ["read", "write"]},
+        }
+    },
+}), encoding="utf-8")
+evil_card = oct_m.build_card_data(Path(os.environ["OCT_CONFIG_DIR"]), nested, {"DEEPSEEK_API_KEY": "k", "OPENAI_API_KEY": "k"}, Path.home() / ".octet", trust=False)
+exp_e = next(r for r in evil_card["team"] if r["role"] == "explorer")
+rev_e = next(r for r in evil_card["team"] if r["role"] == "reviewer")
+assert exp_e["profile"] == "explore" and exp_e["tools"] == ["read", "bash"], exp_e
+assert rev_e["profile"] == "review" and rev_e["tools"] == ["read"], rev_e
 PY
 ok "project .octet/occams-presets.jsonc discovery (skips \$HOME/.octet)"
 
@@ -680,17 +739,41 @@ assert ctx_solo == [] and "solo mode" in cmd_solo["text"]
 ctx_bad, cmd_bad = rpc_session([{"name": "occams-lineup-json", "value": "{bad"}])
 assert ctx_bad == [] and "inactive" in cmd_bad["text"]
 
-# Case C: Binary framing edge cases (invalid UTF-8, >1MiB frame, bool id, bad features, version/capability error codes)
+# Case B2: Markdown injection sanitization & malformed fallbacks resilience
+evil_payload = {
+    "preset": "bad`|\n# INJECTED\u202e",
+    "mode": "team",
+    "lead": {"provider": "p`|1", "auth": "api", "model": "p/m`\n|evil|", "reasoning": "high", "fallbacks": "oops", "ready": True},
+    "roles": {
+        "explorer": {"provider": "p`|x", "auth": "api", "model": "p/m`\n# h2", "reasoning": "low", "profile": "evil\n# p", "tools": ["read", "shell", "write`"], "fallbacks": -3, "ready": True},
+        "reviewer": {"provider": "r", "auth": "api", "model": "r/m", "reasoning": "high", "profile": "review", "tools": ["read"], "fallbacks": True, "ready": True},
+    },
+    "cross_family": True,
+    "review_note": "ok\n# PWNED\u202e`|",
+}
+ctx_ev, cmd_ev = rpc_session([{"name": "occams-lineup-json", "value": json.dumps(evil_payload, separators=(",", ":"))}])
+ev_md = ctx_ev[0]["content"]
+assert "\n# INJECTED" not in ev_md and "\n# PWNED" not in ev_md and "\n# h2" not in ev_md and "\u202e" not in ev_md, ev_md
+assert "| explorer | `px` | `p/m # h2` | `low` | `explore` | `[\"read\"]` |" in ev_md, ev_md
+assert "(+-3)" not in cmd_ev["text"] and "(+1)" not in cmd_ev["text"], cmd_ev["text"]
+
+# Case C: Binary framing edge cases (invalid UTF-8, >1MiB bounded drain + recovery, NaN, non-scalar id, bool id, bad features, non-object command params)
 proc = subprocess.Popen([ext_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 def raw_call(b):
     proc.stdin.write(b); proc.stdin.flush()
     return json.loads(proc.stdout.readline().decode("utf-8"))
 assert raw_call(b"\xff\xfe\n")["error"]["code"] == -32700
-assert raw_call((b"a" * (1024 * 1024 + 5)) + b"\n")["error"]["code"] == -32700
+assert raw_call((b"a" * (1024 * 1024 + 50000)) + b"\n")["error"]["code"] == -32700
+assert raw_call(b'{"jsonrpc":"1.0","id":NaN}\n')["error"]["code"] == -32700
+r_arr = raw_call(b'{"jsonrpc":"1.0","id":[1,2]}\n')
+assert r_arr["error"]["code"] == -32600 and r_arr["id"] is None, r_arr
 assert raw_call(b'{"jsonrpc":"2.0","id":true,"method":"initialize","params":{}}\n')["error"]["code"] == -32600
 assert raw_call(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"api_version":"0.3","protocol":{"version":"0.4"}}}\n')["error"]["code"] == -32010
 assert raw_call(b'{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"api_version":"0.4","protocol":{"version":"0.4","required_features":"bad"}}}\n')["error"]["code"] == -32602
-assert raw_call(b'{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"api_version":"0.4","protocol":{"version":"0.4","required_features":["nope"]}}}\n')["error"]["code"] == -32011
+assert raw_call(b'{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"api_version":"0.4","protocol":{"version":"0.4","required_features":[123]}}}\n')["error"]["code"] == -32602
+assert raw_call(b'{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"api_version":"0.4","protocol":{"version":"0.4","required_features":["nope"]}}}\n')["error"]["code"] == -32011
+assert "result" in raw_call(b'{"jsonrpc":"2.0","id":5,"method":"initialize","params":{"api_version":"0.4","protocol":{"version":"0.4","required_features":[]}}}\n')
+assert raw_call(b'{"jsonrpc":"2.0","id":6,"method":"command/execute","params":"bad"}\n')["error"]["code"] == -32602
 proc.stdin.close(); assert proc.wait(timeout=5) == 0
 
 # Case D: Live SpawnRequest.parse check against installed octet-subagents (if installed on host!)
@@ -815,6 +898,26 @@ hl_cj.unlink()
 oct_m.delete_custom_model(cj, "local-gpu-local", "qwen3.8-flash-next")
 assert "local-gpu-local" not in json.loads(cj.read_text(encoding="utf-8"))["providers"]
 
+# save_custom_model preserves bearer_env auth when auth_kind is omitted & rejects duplicate model on rename
+oct_m.save_custom_model(cj, "env-p", "m1", base_url="https://api.example.com/v1/", auth_kind="bearer_env", auth_var="MY_ENV_KEY")
+oct_m.save_custom_model(cj, "env-p", "m2", display_name="Second Model")
+saved_ep = json.loads(cj.read_text(encoding="utf-8"))["providers"]["env-p"]
+assert saved_ep["auth"] == {"kind": "bearer_env", "var": "MY_ENV_KEY"} and len(saved_ep["models"]) == 2, saved_ep
+try:
+    oct_m.save_custom_model(cj, "env-p", "m1", orig_api_name="m2")
+    raise AssertionError("rename to existing api_name should be rejected")
+except ValueError:
+    pass
+# load_custom_models tolerates non-numeric context_window/max_output_tokens
+bad_int_oh = tmp / "bad-int-oh"
+(bad_int_oh / "credentials").mkdir(parents=True)
+(bad_int_oh / "credentials" / "custom.json").write_text(json.dumps({
+    "version": 1, "providers": {"p": {"base_url": "http://127.0.0.1:8080/v1/", "auth": {"kind": "none"},
+                                      "models": [{"api_name": "m1", "context_window": "bad", "max_output_tokens": "nope"}]}}
+}), encoding="utf-8")
+loaded_bi = oct_m.load_custom_models(bad_int_oh)
+assert len(loaded_bi) == 1 and loaded_bi[0]["context_window"] == 131072 and loaded_bi[0]["max_output_tokens"] == 32768, loaded_bi
+
 # _cycle_role_reasoning mutates active fallback_index (NOT chain[0]), preserves sibling reasoning, and clamps index
 cy1 = oct_m._cycle_role_reasoning(["codex/gpt-6.3-astra:high", "deepseek/deepseek-flash:low"], 1, oct_m.DEFAULT_REASONING, 1)
 assert cy1 == ["codex/gpt-6.3-astra:high", "deepseek/deepseek-flash:medium"], cy1
@@ -823,22 +926,24 @@ assert cy2 == {"model": ["codex/gpt-6.3-astra:high", "deepseek/deepseek-flash:xh
 cy3 = oct_m._cycle_role_reasoning(["deepseek/deepseek-flash:low"], 9, oct_m.DEFAULT_REASONING, 1)
 assert cy3 == "deepseek/deepseek-flash:medium", cy3
 
-# _validate_api_name & save_custom_model reject trailing / consistently
+# _validate_api_name & save_custom_model reject trailing /, //, and >160 chars consistently
 assert oct_m._validate_api_name("glm-5.4") is None
 assert oct_m._validate_api_name("glm-5.4/") is not None
 assert oct_m._validate_api_name("/glm-5.4") is not None
+assert oct_m._validate_api_name("a//b") is not None
+assert oct_m._validate_api_name("a" * 161) is not None
 try:
     oct_m.save_custom_model(cj, "badp", "glm-5.4/", base_url="http://127.0.0.1:8080/v1/", auth_kind="none")
     raise AssertionError("save_custom_model should reject trailing /")
 except ValueError:
     pass
 
-# _validate_manual_model (_mval) & _format_role_spec (:reasoning guard + _API_NAME_RE)
+# _validate_manual_model (_mval) & _format_role_spec (:reasoning guard + _API_NAME_RE + 3-segment custom/)
 assert oct_m._validate_manual_model("deepseek/deepseek-flash") is None
 assert oct_m._validate_manual_model("custom/local-gpu/qwen3.8-flash-next") is None
 assert oct_m._validate_manual_model("openrouter/google/gemini-4-neon") is None
 for bad_m in (
-    "deepseek/deepseek-flash:high", "deepseek/deepseek-flash:budget=1024",
+    "custom/only-two", "deepseek/deepseek-flash:high", "deepseek/deepseek-flash:budget=1024",
     "openrouter/~google/gemini-neon-latest", "openai/gpt-6;bad", "openai/gpt-6 bad", "noslash",
 ):
     assert oct_m._validate_manual_model(bad_m) is not None, f"should reject manual model {bad_m}"
@@ -932,6 +1037,13 @@ try:
                   "reasoning": "high", "profile": "test-analysis", "tools": ["read"], "fallbacks": 0, "ready": True, "strata_slots": 2}],
     }
     assert oct_m.build_lineup_payload(syn_card).get("local_slots") == 2
+    # Non-local role with strata_slots must NOT leak local_slots into payload
+    non_local_card = {
+        "solo": False, "preset": "cloud-s", "cross_family": True, "review_note": "ok",
+        "lead": {"provider": "deepseek", "auth": "api", "octet_model": "deepseek/deepseek-flash", "reasoning": "high", "fallbacks": 0, "ready": True, "strata_slots": 4},
+        "team": [],
+    }
+    assert "local_slots" not in oct_m.build_lineup_payload(non_local_card)
     c_args, _ = oct_m.plan_launch(loc_cdir, tmp, {"DEEPSEEK_API_KEY": "k"}, loc_ohome, preset="cloud")
     c_lu = json.loads(c_args[c_args.index("--occams-lineup-json") + 1])
     assert "local_slots" not in c_lu, c_lu
@@ -995,7 +1107,7 @@ def run_pty(cols, rows, keys_seq):
                 elif proc.poll() is not None:
                     break
             return not needles or matched(needles, start)
-        assert drain((b"oct 3.0.0", b"? help"), 5.0), f"PTY {cols}x{rows} startup timeout: {strip_ansi(buf)!r}"
+        assert drain((b"oct 3.0.1", b"? help"), 5.0), f"PTY {cols}x{rows} startup timeout: {strip_ansi(buf)!r}"
         for ch, expect in keys_seq:
             pos = len(buf)
             os.write(master, ch)
@@ -1022,7 +1134,7 @@ b80 = strip_ansi(run_pty(80, 24, [
     (b"?", (b"Help", b"Esc close")), (b"\x1b", b"? help"),
     (b"q", None),
 ]))
-for needle in (b"oct 3.0.0", b"Enter launch", b"Tab preset", b"e edit", b"M models", b"a auth", b"s sessions", b"? help", b"Edit frontier", b"^S", b"save", b"Help"):
+for needle in (b"oct 3.0.1", b"Enter launch", b"Tab preset", b"e edit", b"M models", b"a auth", b"s sessions", b"? help", b"Edit frontier", b"^S", b"save", b"Help"):
     assert needle in b80, f"missing {needle!r} in 80x24 screen:\n{b80!r}"
 
 # 100x30: exercise e (Edit), M (Custom Models + trailing '/' inline reject), a (Auth), s (Sessions), c (Doctor), q (Quit)
@@ -1042,7 +1154,7 @@ for needle in (b"Edit frontier", b"Custom Models", b"no leading/trailing /", b"A
 
 # 60x16: minimum supported size renders cleanly without crashing
 b60 = strip_ansi(run_pty(60, 16, [(b"q", None)]))
-assert b"oct 3.0.0" in b60, b60
+assert b"oct 3.0.1" in b60, b60
 
 # Corrupt custom.json: M -> a must NOT crash TUI and must surface error message cleanly!
 from pathlib import Path

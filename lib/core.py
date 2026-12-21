@@ -41,6 +41,7 @@ _MID_RE = re.compile(r"^[!-~]{1,160}$")
 PRESET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 PID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _TAILNET = ipaddress.ip_network("100.64.0.0/10")
+_V4_PREFIXES = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::ffff:0:0:0/96"))
 _META_HOSTS = {"metadata.google.internal", "metadata.goog", "instance-data"}
 _META_IPS = {ipaddress.ip_address(a) for a in ("169.254.169.254", "100.100.100.200", "fd00:ec2::254")}
 _STRATA_CACHE: dict[str, tuple[float, dict | None]] = {}
@@ -65,11 +66,14 @@ def _parse_env_value(raw: str) -> str | None:
 def load_secrets(path: Path, env: dict[str, str]) -> None:
     if not path.is_file():
         return
+    parsed: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         ln = re.sub(r"^export[ \t]+", "", raw.strip())
         m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", ln) if ln and not ln.startswith("#") else None
         if m and (val := _parse_env_value(m.group(2))) is not None:
-            env.setdefault(m.group(1), val)
+            parsed[m.group(1)] = val
+    for k, val in parsed.items():
+        env.setdefault(k, val)
 
 def apply_env_aliases(env: dict[str, str]) -> None:
     for src, dst in ENV_ALIASES:
@@ -77,7 +81,7 @@ def apply_env_aliases(env: dict[str, str]) -> None:
             env[dst] = env[src]
 
 def parse_jsonc(text: str) -> object:
-    no_cmt = _CMT_RE.sub(lambda m: m.group(1) or ("\n" * m.group(0).count("\n")), text)
+    no_cmt = _CMT_RE.sub(lambda m: m.group(1) or ("\n" * n if (n := m.group(0).count("\n")) else " "), text)
     return json.loads(_COMMA_RE.sub(lambda m: m.group(1) or m.group(2), no_cmt))
 
 def read_jsonc_obj(path: Path) -> tuple[dict, str | None]:
@@ -101,7 +105,7 @@ def _scan_val(toks: list[re.Match[str]], idx: int) -> int:
     raise ValueError(f"Unexpected JSONC token: {s!r}")
 
 def _scan_obj(toks: list[re.Match[str]], open_i: int) -> tuple[dict[str, tuple], int]:
-    entries, i, prev = {}, open_i + 1, None
+    entries, i, prev_cm, count = {}, open_i + 1, None, 0
     while i < len(toks):
         if toks[i].group(0) == "}":
             return entries, i
@@ -109,8 +113,8 @@ def _scan_obj(toks: list[re.Match[str]], open_i: int) -> tuple[dict[str, tuple],
             raise ValueError("Malformed JSONC object entry")
         key, ve = json.loads(toks[i].group(0)), _scan_val(toks, i + 2)
         cm = ve + 1 if ve + 1 < len(toks) and toks[ve + 1].group(0) == "," else None
-        entries[key] = (i, i + 2, ve, cm, prev, len(entries))
-        prev, i = key, (cm + 1 if cm is not None else ve + 1)
+        entries[key] = (i, i + 2, ve, cm, prev_cm, count)
+        prev_cm, count, i = cm, count + 1, (cm + 1 if cm is not None else ve + 1)
     raise ValueError("Unclosed JSONC object")
 
 def _fmt_json(val: object, ind: str) -> str:
@@ -147,7 +151,7 @@ def splice_jsonc_path(
     elif delete and (depth < len(path) - 1 or path[depth] not in entries):
         return text
     elif depth == len(path) - 1 and path[depth] in entries:
-        ki, vs, ve, ci, prev_k, order = entries[path[depth]]
+        ki, vs, ve, ci, prev_cm, order = entries[path[depth]]
         if delete:
             ks = toks[ki].start()
             nl = text.rfind("\n", 0, ks)
@@ -157,7 +161,8 @@ def splice_jsonc_path(
                 s1 += m.end()
             elif not full and ci is not None and text[s1 : s1 + 1] == " ":
                 s1 += 1
-            pcm = entries[prev_k][3] if order == len(entries) - 1 and prev_k is not None else None
+            last_ord = max(e[5] for e in entries.values())
+            pcm = prev_cm if order == last_ord else None
             upd = (text[: toks[pcm].start()] + text[toks[pcm].end() : s0] + text[s1:]) if pcm is not None else (text[:s0] + text[s1:])
         else:
             upd = text[: toks[vs].start()] + _fmt_json(value, _ind(text, toks[ki].start())) + text[toks[ve].end():]
@@ -170,9 +175,9 @@ def splice_jsonc_path(
         cp = ins = toks[close_i].start()
         while ins > 0 and text[ins - 1] in (" ", "\t"):
             ins -= 1
-        on_own, ks = (ins > 0 and text[ins - 1] == "\n"), json.dumps(path[depth])
+        on_own, ks = (ins > 0 and text[ins - 1] == "\n"), json.dumps(path[depth], ensure_ascii=False)
         snip = f"{cind}{ks}: {body}\n" if on_own else f"\n{cind}{ks}: {body}\n{oind}"
-        at, last = (ins if on_own else cp), (list(entries.values())[-1] if entries else None)
+        at, last = (ins if on_own else cp), (max(entries.values(), key=lambda e: e[5]) if entries else None)
         ve = toks[last[2]].end() if last and last[3] is None else -1
         upd = (text[:ve] + "," + text[ve:at] + snip + text[at:]) if ve >= 0 else (text[:at] + snip + text[at:])
     cur = orig
@@ -220,10 +225,12 @@ def atomic_write(
             os.fsync(fh.fileno())
         os.replace(tmp, target)
         tmp = None
-        dfd = os.open(parent, os.O_RDONLY)
         with suppress(OSError):
-            os.fsync(dfd)
-        os.close(dfd)
+            dfd = os.open(parent, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
     finally:
         if tmp is not None:
             with suppress(OSError):
@@ -252,16 +259,19 @@ def _read_presets_file(path: Path) -> tuple[str, dict, dict]:
     return raw, data, presets
 
 def set_default_preset(path: Path, name: str) -> tuple[bool, str]:
-    if not path.exists():
+    if not path.is_file():
         return False, f"config not found: {path}"
-    raw = path.read_text(encoding="utf-8")
-    data = parse_jsonc(raw)
-    presets = data.get("presets") if isinstance(data, dict) else None
-    if not isinstance(presets, dict) or name not in presets:
-        avail = ", ".join(presets) if isinstance(presets, dict) and presets else "none"
-        return False, f"unknown preset '{name}' (available: {avail})"
-    atomic_write(path, splice_jsonc_path(raw, ("preset",), name), follow_symlink=True)
-    return True, name
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = parse_jsonc(raw)
+        presets = data.get("presets") if isinstance(data, dict) else None
+        if not isinstance(presets, dict) or not isinstance(presets.get(name), dict):
+            avail = ", ".join(k for k, v in presets.items() if isinstance(v, dict)) if isinstance(presets, dict) else ""
+            return False, f"unknown preset '{name}' (available: {avail or 'none'})"
+        atomic_write(path, splice_jsonc_path(raw, ("preset",), name), follow_symlink=True)
+        return True, name
+    except (OSError, ValueError) as exc:
+        return False, f"{path.name}: {exc}"
 
 def save_preset_edit(path: Path, preset_name: str, preset_data: dict) -> None:
     upd = splice_jsonc_path(path.read_text(encoding="utf-8"), ("presets", preset_name), preset_data)
@@ -298,20 +308,23 @@ def delete_preset_file(path: Path, preset_name: str) -> str:
 def resolve_preset_target(
     g_path: Path, p_path: Path | None, preset: str,
 ) -> tuple[Path | None, str, dict | None, str | None]:
-    p_pres = read_jsonc_obj(p_path)[0].get("presets") if p_path else None
-    in_proj = p_path is not None and isinstance(p_pres, dict) and preset in p_pres
+    p_data, p_err = read_jsonc_obj(p_path) if p_path else ({}, None)
+    p_pres = p_data.get("presets") if isinstance(p_data, dict) else None
+    in_proj = p_path is not None and isinstance(p_pres, dict) and isinstance(p_pres.get(preset), dict)
     tpath, scope = (p_path if in_proj else g_path), ("project" if in_proj else "global")
     if not tpath or not tpath.is_file():
         return None, scope, None, f"Config file not found: {tpath}"
-    data, err = read_jsonc_obj(tpath)
-    if err or not isinstance(data.get("presets"), dict) or preset not in data["presets"]:
+    data, err = (p_data, p_err) if in_proj else read_jsonc_obj(tpath)
+    pres = data.get("presets")
+    if err or not isinstance(pres, dict) or not isinstance(pres.get(preset), dict):
         return tpath, scope, None, err or f"Preset '{preset}' not found"
-    return tpath, scope, copy.deepcopy(data["presets"][preset]), None
+    return tpath, scope, copy.deepcopy(pres[preset]), None
 
 def validate_preset_name(path: Path, val: str, allow: str = "") -> str | None:
     if not PRESET_RE.fullmatch(val):
         return "Use letters, digits, -, _, ."
-    cur_p = read_jsonc_obj(path)[0].get("presets") or {}
+    raw_p = read_jsonc_obj(path)[0].get("presets")
+    cur_p = raw_p if isinstance(raw_p, dict) else {}
     return f"Preset '{val}' already exists" if val != allow and val in cur_p else None
 
 def load_merged_presets(
@@ -352,7 +365,7 @@ def model_family(ref: str) -> str:
                     return fam
             if _O_RE.search(probe):
                 return "openai"
-    return (prov.split("/")[-1] if prov else model) or "-"
+    return prov or model or "-"
 
 def check_cross_family(
     lead: Mapping[str, object], team: Sequence[Mapping[str, object]], *,
@@ -377,7 +390,7 @@ def open_ro_sqlite(path: Path) -> sqlite3.Connection | None:
         return None
 
 def fmt_age(ts: float | int | None, now: float | None = None) -> str:
-    if not ts or ts <= 0:
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not (0 < ts < 1e20):
         return "-"
     sec = ts / 1e9 if ts > 1e15 else (ts / 1000.0 if ts > 1e12 else float(ts))
     d = max(0, int((time.time() if now is None else now) - sec))
@@ -426,8 +439,12 @@ def _parse_ip(host: str):
         if isinstance(ip, ipaddress.IPv6Address):
             if ip.ipv4_mapped:
                 return ip.ipv4_mapped
-            if 1 < int(ip) <= 0xFFFFFFFF:
-                return ipaddress.IPv4Address(int(ip))
+            if ip.sixtofour:
+                return ip.sixtofour
+            if ip.teredo:
+                return ip.teredo[1]
+            if 1 < int(ip) <= 0xFFFFFFFF or any(ip in net for net in _V4_PREFIXES):
+                return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         return ip
     with suppress(OSError, ValueError):
         if h and not any(c.isspace() for c in h):
@@ -436,10 +453,16 @@ def _parse_ip(host: str):
 
 def _is_meta(host: str) -> bool:
     h, ip = host.rstrip(".").lower(), _parse_ip(host)
-    return h in _META_HOSTS or (ip is not None and (ip in _META_IPS or ip.is_link_local))
+    is_mh = h in _META_HOSTS or any(h.endswith("." + m) for m in _META_HOSTS)
+    return is_mh or (ip is not None and (ip in _META_IPS or ip.is_link_local))
 
 def is_local_url(url: str) -> bool:
-    host = (urlparse(url).hostname or "").rstrip(".").lower()
+    if not isinstance(url, str) or "\\" in url:
+        return False
+    try:
+        host = (urlparse(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
     if not host or _is_meta(host):
         return False
     if (ip := _parse_ip(host)) is not None:
@@ -454,9 +477,12 @@ def validate_model_id(ref: str) -> tuple[bool, str]:
     return True, ""
 
 def validate_endpoint_url(url: str) -> tuple[bool, str]:
-    if not isinstance(url, str) or not url or any(c.isspace() or ord(c) < 32 for c in url):
-        return False, "Endpoint URL must not be empty or contain spaces"
-    p = urlparse(url)
+    if not isinstance(url, str) or not url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in url):
+        return False, "Endpoint URL must not be empty or contain spaces or backslashes"
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False, "Endpoint URL must be a valid http(s):// URL"
     if p.scheme not in ("http", "https") or not p.hostname:
         return False, "Endpoint URL must be a valid http(s):// URL"
     if p.username is not None or p.password is not None or "@" in p.netloc:
@@ -482,7 +508,10 @@ def make_url_validator(
     return _validate
 
 def probe_strata(base_url: str, ttl: float = 2.0) -> dict | None:
-    p = urlparse(base_url)
+    try:
+        p = urlparse(base_url)
+    except ValueError:
+        return None
     host = (p.hostname or "").lower()
     if p.scheme not in ("http", "https") or host not in ("127.0.0.1", "localhost", "::1"):
         return None
@@ -530,16 +559,15 @@ def eval_strata(roles: list[dict], custom_urls: Mapping[str, str]) -> tuple[list
     strata_lines, notes, by_prov = [], [], {}
     for r in roles:
         if (prov := r.get("provider", "-")) in custom_urls:
-            p = urlparse(custom_urls[prov])
             with suppress(ValueError):
+                p = urlparse(custom_urls[prov])
                 if p.scheme in ("http", "https") and (p.hostname or "").lower() in ("127.0.0.1", "localhost", "::1") and p.port:
-                    by_prov.setdefault(prov, []).append(r)
-    for prov, rlist in by_prov.items():
+                    by_prov.setdefault(prov, (p, []))[1].append(r)
+    for prov, (p, rlist) in by_prov.items():
         url = custom_urls[prov]
         host = prov.removeprefix("custom/").removesuffix("-local")
         st = probe_strata(url)
         if st is None or not st.get("loaded"):
-            p = urlparse(url)
             hp = f"[{p.hostname}]:{p.port}" if p.hostname and ":" in p.hostname else f"{p.hostname}:{p.port}"
             notes.append(f"{host} offline ({hp})" if st is None else f"{host} model unloaded (auto-loads on request)")
             for r in rlist:
@@ -555,8 +583,7 @@ def eval_strata(roles: list[dict], custom_urls: Mapping[str, str]) -> tuple[list
         ctx = f" ({mp // 1024}K)" if mp >= 1024 else ""
         strata_lines.append(f"{host} · {ls} · {'busy' if inf > 0 else 'idle'} {inf}/{srv}{ctx}")
         for r in rlist:
-            if srv > 0:
-                r["strata_slots"] = srv
+            r["strata_slots"] = srv
             if not strata_match(lf, r["model"]):
                 msg = f"{host} serves {ls} (not {r['model']})"
                 if msg not in notes:

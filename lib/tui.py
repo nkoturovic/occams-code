@@ -2,7 +2,7 @@
 """Shared zero-dependency stdlib curses kernel for occams-code and occams-octet."""
 from __future__ import annotations
 
-import codecs, locale, os, re, subprocess, sys, termios, unicodedata
+import codecs, locale, os, re, shlex, subprocess, sys, termios, unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from itertools import zip_longest
@@ -19,11 +19,17 @@ _ui: Frame | None = None
 _saved_termios: dict[int, list] = {}
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _ASCII = str.maketrans({
-    "✓": "ok", "!": "!", "✗": "x", "─": "-", "·": "-", "↑": "^", "↓": "v",
+    "✓": "ok", "✗": "x", "─": "-", "·": "-", "↑": "^", "↓": "v",
     "←": "<", "→": ">", "…": "~", "┌": "+", "┐": "+", "└": "+", "┘": "+",
     "│": "|", "●": "*", "○": "o", "×": "x", "›": ">",
 })
-_UTF8 = codecs.lookup(locale.getpreferredencoding(False) or "utf-8").name == "utf-8"
+
+def _is_utf8_locale() -> bool:
+    with suppress(LookupError):
+        return codecs.lookup(locale.getpreferredencoding(False) or "utf-8").name == "utf-8"
+    return False
+
+_UTF8 = _is_utf8_locale()
 DEFAULT_VARIANTS = ("", "low", "medium", "high", "xhigh", "max")
 _KEYS: dict[int, str] = {
     1: "Home", 5: "End", 7: "Ctrl-G", 8: "Backspace", 9: "Tab", 10: "Enter",
@@ -44,7 +50,7 @@ def clean(text: object, newlines: bool = False) -> str:
 
 def cells(text: str) -> int:
     return sum(
-        0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in ("W", "F") else 1)
+        0 if unicodedata.category(c) in ("Mn", "Me", "Cf") else (2 if unicodedata.east_asian_width(c) in ("W", "F") else 1)
         for c in text
     )
 
@@ -112,9 +118,9 @@ def run(fn: Callable[[Frame], object], *, no_color: bool = False) -> object:
     global _ui, _UTF8
     if curses is None:
         raise RuntimeError("curses unavailable")
-    with suppress(locale.Error, LookupError):
+    with suppress(locale.Error):
         locale.setlocale(locale.LC_ALL, "")
-        _UTF8 = codecs.lookup(locale.getpreferredencoding(False) or "utf-8").name == "utf-8"
+        _UTF8 = _is_utf8_locale()
 
     def _start(win: object) -> object:
         global _ui
@@ -127,12 +133,16 @@ def run(fn: Callable[[Frame], object], *, no_color: bool = False) -> object:
         _ui = Frame(win, no_color=no_color)
         return fn(_ui)
 
+    def _restore_termios(fd: int, attrs: list) -> None:
+        with suppress(termios.error, OSError):
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+
     with ExitStack() as restore:
         _saved_termios.clear()
         for fd in (0, 1):
             with suppress(termios.error, OSError):
                 _saved_termios[fd] = termios.tcgetattr(fd)
-                restore.callback(termios.tcsetattr, fd, termios.TCSANOW, _saved_termios[fd])
+                restore.callback(_restore_termios, fd, _saved_termios[fd])
         try:
             return curses.wrapper(_start)
         finally:
@@ -161,14 +171,19 @@ def suspended(prompt_return: bool = True):
         with suppress(Exception):
             curses.reset_prog_mode()
             curses.update_lines_cols()
-            curses.curs_set(0)
+            with suppress(curses.error):
+                curses.curs_set(0)
             _ui.win.clearok(True)  # type: ignore[attr-defined]
             _ui.win.refresh()  # type: ignore[attr-defined]
 
 def open_editor(path: object, env: Mapping[str, str]) -> None:
-    ed = env.get("VISUAL") or env.get("EDITOR") or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    ed = (env.get("VISUAL") or env.get("EDITOR") or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi").strip()
+    try:
+        cmd = [ed] if os.path.isfile(ed) else (shlex.split(ed) or ["vi"])
+    except ValueError:
+        cmd = [ed or "vi"]
     with suspended(prompt_return=False), suppress(KeyboardInterrupt, OSError):
-        subprocess.run([ed, str(path)], env=dict(env))
+        subprocess.run([*cmd, str(path)], env=dict(env))
 
 class Frame:
     def __init__(self, win: object, no_color: bool = False) -> None:
@@ -206,8 +221,10 @@ class Frame:
                     self.win.timeout(0)  # type: ignore[attr-defined]
                 try:
                     nxt = self.win.getch()  # type: ignore[attr-defined]
-                    if nxt == -1:
+                    if nxt in (-1, 27):
                         return "Esc"
+                    if nxt == 3:
+                        raise KeyboardInterrupt
                     if nxt == ord("["):
                         for _ in range(32):
                             c = self.win.getch()  # type: ignore[attr-defined]
@@ -320,7 +337,7 @@ class Frame:
         self, title: str, body: str, buttons: Sequence[str], focus: int,
         field: TextInput | None = None, validator: Callable[[str], str | None] | None = None,
     ):
-        top, err = 0, ""
+        top, err, prev_span = 0, "", None
         while True:
             rows, cols = self.win.getmaxyx()  # type: ignore[attr-defined]
             px, py, iw, _ = inset(rows, cols)
@@ -328,8 +345,11 @@ class Frame:
             lines, extra = _wrap(body, w), 1 + (2 if field else 0) + (1 if err else 0)
             h = min(max(3, rows - 2 * py - 4), len(lines) + extra)
             bh, y, x = max(1, h - extra), max(1, (rows - h) // 2), max(2, px + (iw - w) // 2)
-            for r in range(max(0, y - 1), min(rows, y + h + 1)):
+            r0, r1 = max(0, y - 1), min(rows, y + h + 1)
+            c0, c1 = (min(r0, prev_span[0]), max(r1, prev_span[1])) if prev_span else (r0, r1)
+            for r in range(max(0, c0), min(rows, c1)):
                 _put(self.win, r, px, " " * iw, 0, iw)
+            prev_span = (r0, r1)
             _put(self.win, y - 1, x - 2, "┌" + "─" * (w + 2) + "┐")
             _put(self.win, y - 1, x - 1, f" {clip(to_text(title), w)} ", A_BOLD)
             for i in range(h):
@@ -351,6 +371,10 @@ class Frame:
             _put(self.win, rows - 1 - py, px, clip(to_text(hint), iw).ljust(iw), A_DIM, iw)
             self.win.refresh()  # type: ignore[attr-defined]
             k = self.key()
+            if k == "Resize":
+                self.win.erase()  # type: ignore[attr-defined]
+                prev_span = None
+                continue
             if field is not None and focus == -1 and field.handle(k):
                 err = ""
                 continue
@@ -391,13 +415,13 @@ class Frame:
         return self._modal(title, label, ("Cancel", "OK"), -1, TextInput(initial), validator)
 
 class TextInput:
-    def __init__(self, value: str = "", masked: bool = False) -> None:
-        self.value, self.masked, self.pos = value, masked, len(value)
+    def __init__(self, value: str = "") -> None:
+        self.value, self.pos = value, len(value)
 
     def draw(self, win: object, y: int, x: int, width: int, active: bool) -> None:
         if width <= 0:
             return
-        text = "*" * len(self.value) if self.masked else to_text(self.value)
+        text = to_text(self.value)
         pos = min(self.pos, len(text))
         left = text[:pos]
         if cells(left) > max(1, width - 3):
@@ -464,6 +488,8 @@ class List:
             _put(win, y, x, "/ ", 0, width)
             self.filter.draw(win, y, x + 2, max(1, width - 2), self.editing)
             y, height = y + 1, height - 1
+            if height <= 0:
+                return
         self.page = max(1, height - bool(self.header))
         if not self.matches:
             _put(win, y, x, "No matches. Press / to filter or Esc to clear." if q else self.empty, A_DIM, width)
@@ -479,7 +505,7 @@ class List:
         ids: list[int | None] = ([None] if self.header else []) + list(self.matches[self.top : self.top + self.page])
         for i, rid in enumerate(ids[:height]):
             row = self.header if rid is None else self.rows[rid]
-            parts = [clip(v, sz) + " " * max(0, sz - cells(clip(v, sz))) for v, sz in zip(row, widths)]
+            parts = [(c := clip(v, sz)) + " " * max(0, sz - cells(c)) for v, sz in zip(row, widths)]
             sel = rid is not None and rid == self.selected
             attr = A_REVERSE if sel else (A_DIM if rid is None else (row_attr(rid, False) if row_attr else 0))
             line = ("› " if sel else "  ") + "  ".join(parts)
@@ -521,6 +547,9 @@ class List:
                 continue
             if self.editing:
                 self.handle(k)
+            elif k == "Esc" and self.filter.value:
+                self.filter = TextInput()
+                self._apply_filter()
             elif k in ("Esc", "q"):
                 return None
             elif k == "Enter" and self.selected is not None:
@@ -530,13 +559,13 @@ class List:
 
 class Picker:
     def __init__(
-        self, items: Sequence[Mapping[str, object]], *, allow_unbind: bool = False,
+        self, items: Sequence[Mapping[str, object]], *,
         on_refresh: Callable[[], Sequence[Mapping[str, object]]] | None = None,
         manual_validator: Callable[[str], str | None] | None = None,
         variant_label: str = "variant",
     ) -> None:
         self.all_items = [dict(it) for it in items]
-        self.allow_unbind, self.on_refresh, self.manual_validator = allow_unbind, on_refresh, manual_validator
+        self.on_refresh, self.manual_validator = on_refresh, manual_validator
         self.variant_label = variant_label
         self.ready_only = any(bool(it.get("ready")) for it in self.all_items)
         self.variants: dict[str, str] = {}
@@ -573,15 +602,13 @@ class Picker:
     ) -> tuple[str, str] | None:
         if current_model:
             self.variants[current_model] = current_variant
-            self.ready_only = self.ready_only and any(
-                it.get("id") == current_model and it.get("ready") for it in self.all_items
-            )
+            if any(it.get("id") == current_model and not it.get("ready") for it in self.all_items):
+                self.ready_only = False
             self._rebuild(keep_id=current_model)
         opt_k = [
             p for c, p in (
                 (self.manual_validator, ("m", "manual")),
                 (self.on_refresh, ("r", "refresh")),
-                (self.allow_unbind, ("x", "unbind")),
             ) if c
         ]
         keys = [("Enter", "select"), ("Tab", "ready/all"), ("←→", self.variant_label), ("/", "filter"), *opt_k, ("Esc", "back")]
@@ -603,6 +630,10 @@ class Picker:
             if self.lst.editing:
                 self.lst.handle(k)
                 continue
+            if k == "Esc" and self.lst.filter.value:
+                self.lst.filter = TextInput()
+                self.lst._apply_filter()
+                continue
             if k in ("Esc", "q"):
                 return None
             if k == "Tab":
@@ -612,11 +643,12 @@ class Picker:
             elif k in ("Left", "Right"):
                 self.cycle_variant(-1 if k == "Left" else 1)
             elif k == "r" and self.on_refresh:
+                cid = str(self.visible[self.lst.selected]["id"]) if self.lst.selected is not None else None
                 frame.status_bar("Refreshing models...")
                 self.all_items = [dict(it) for it in self.on_refresh()]
-                self._rebuild()
-            elif k == "x" and self.allow_unbind:
-                return "", ""
+                if self.ready_only and not any(it.get("ready") for it in self.all_items):
+                    self.ready_only = False
+                self._rebuild(keep_id=cid)
             elif k == "m" and self.manual_validator:
                 if ent := frame.prompt("Manual Model ID", "Enter provider/model:", current_model, self.manual_validator):
                     return ent, current_variant
@@ -628,14 +660,11 @@ class Picker:
                 self.lst.handle(k)
 
 class Form:
-    def __init__(
-        self, fields: Sequence[Mapping[str, object]], *,
-        validators: Mapping[str, Callable[[str, dict[str, str]], str | None]] | None = None,
-    ) -> None:
+    def __init__(self, fields: Sequence[Mapping[str, object]]) -> None:
         self.specs = [dict(f) for f in fields]
-        self.inputs = {str(f["key"]): TextInput(str(f.get("value", "")), bool(f.get("masked", False))) for f in self.specs}
+        self.inputs = {str(f["key"]): TextInput(str(f.get("value", ""))) for f in self.specs}
         self.choices = {str(f["key"]): tuple(f["choices"]) for f in self.specs if f.get("choices")}
-        self.validators, self.errors, self.index, self.scroll = dict(validators or {}), {}, 0, 0
+        self.errors, self.index, self.scroll = {}, 0, 0
 
     @property
     def values(self) -> dict[str, str]:
@@ -646,7 +675,7 @@ class Form:
         vals = self.values
         for f in self.specs:
             k = str(f["key"])
-            fn = f.get("validator") or self.validators.get(k)
+            fn = f.get("validator")
             if callable(fn) and (msg := fn(vals[k], vals)):
                 self.errors[k] = str(msg)
         if self.errors:
@@ -754,14 +783,16 @@ def edit_chain(
     min_items: int = 1,
     min_notice: tuple[str, str] = ("Fallback Chain", "Keep at least one model (use Enter on lineup to change primary)."),
 ) -> tuple[bool, list]:
-    items, idx, changed = list(chain), 0, False
+    items, idx, top, changed = list(chain), 0, 0, False
     keys = [("a", "add"), ("[ / ]", "reorder"), ("x", "remove"), ("Esc", "back")]
     while True:
         idx = min(idx, max(0, len(items) - 1))
         lst = List(render_rows(items), header=header, empty=empty, index=idx)
+        lst.top = top
         w, h = frame.chrome(title, f"{len(items)} entries", 0, keys)
         if h > 0:
             lst.draw(frame.win, frame.py + 2, frame.px, w, h)
+            top = lst.top
             frame.win.refresh()  # type: ignore[attr-defined]
         k = frame.read_safe(h)
         if h == 0:
@@ -794,15 +825,17 @@ def crud_list(
     on_edit: Callable[[object], str], on_delete: Callable[[object], tuple[bool, str]],
     on_editor: Callable[[], None] | None = None,
 ) -> None:
-    idx, msg = 0, ""
+    idx, top, msg = 0, 0, ""
     keys = [("a", "add"), ("e", "edit"), ("x", "delete"), *([("^G", "editor")] if on_editor else []), ("Esc", "back")]
     while True:
         entries = load_fn()
         idx = min(idx, max(0, len(entries) - 1))
         lst = List([row_fn(e) for e in entries], header=header, empty=empty, index=idx)
+        lst.top = top
         w, h = frame.chrome(title_fn(len(entries)), badge, 0, keys, message=msg)
         if h > 0:
             lst.draw(frame.win, frame.py + 2, frame.px, w, h)
+            top = lst.top
             frame.win.refresh()  # type: ignore[attr-defined]
         k, msg = frame.read_safe(h), ""
         if h == 0:
@@ -885,9 +918,12 @@ def edit_lineup(
                 except Exception as exc:
                     msg = f"✗ {exc}"
         elif k == "Ctrl-G":
-            open_editor(path, env)
-            if on_reload(cur_name):
-                dirty, msg = False, "✓ Reloaded from disk"
+            if not dirty or frame.confirm("Unsaved Changes", f"Discard unsaved edits to '{cur_name}' and open {file_name}?", "Open"):
+                open_editor(path, env)
+                if on_reload(cur_name):
+                    dirty, msg = False, "✓ Reloaded from disk"
+                else:
+                    msg = f"! Could not reload '{cur_name}' from {file_name}"
         elif k == "Ctrl-S":
             if err := save_fn(cur_name, None):
                 msg = f"✗ {err}"

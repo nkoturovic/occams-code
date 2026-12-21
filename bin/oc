@@ -16,7 +16,7 @@ from contextlib import suppress
 
 import core
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 ROLES = ("orchestrator", "oracle", "fixer", "designer", "explorer")
 LOCAL_ONLY = {"service", "serve", "acp", "pair", "upgrade", "update", "uninstall"}
 ONE_LEVEL = {"run", "mini", "models", "stats", "reload", "api", "login"}
@@ -93,6 +93,7 @@ def validate_auth_ref(raw: str) -> str | None:
 def save_custom_model(
     oc_cfg: Path, pid: str, mid: str, *, name: str = "", base_url: str = "",
     auth: str = "none", context: int = 131072, output: int = 32768, vision: bool = False, reasoning: bool = True,
+    orig_mid: str | None = None,
 ) -> None:
     if not core.PID_RE.fullmatch(pid):
         raise ValueError("Provider ID must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -114,8 +115,12 @@ def save_custom_model(
         if not ok_u:
             raise ValueError(err_u)
     ex_m = ex_p.get("models") if ex_p and isinstance(ex_p.get("models"), dict) else {}
-    mobj = copy.deepcopy(ex_m[mid]) if isinstance(ex_m.get(mid), dict) else {}
-    mobj["modelID"], mobj["name"] = str(mobj.get("modelID") or mid), name.strip() or str(mobj.get("name") or mid)
+    src_key = orig_mid or mid
+    if orig_mid is not None and mid != orig_mid and mid in ex_m:
+        raise ValueError(f"Model '{mid}' already exists under provider '{pid}'")
+    mobj = copy.deepcopy(ex_m[src_key]) if isinstance(ex_m.get(src_key), dict) else {}
+    cur_mid = mid if (orig_mid is not None and mid != orig_mid and mobj.get("modelID") == orig_mid) else str(mobj.get("modelID") or mid)
+    mobj["modelID"], mobj["name"] = cur_mid, name.strip() or str(mobj.get("name") or mid)
     old_lim = mobj.get("limit") if isinstance(mobj.get("limit"), dict) else {}
     mobj["limit"] = {**old_lim, "context": context, "output": output}
     old_caps = mobj.get("capabilities") if isinstance(mobj.get("capabilities"), dict) else {}
@@ -126,12 +131,16 @@ def save_custom_model(
     mobj["capabilities"], ac = caps, auth.strip()
     if ex_p is not None:
         upd = core.splice_jsonc_path(raw, ("providers", pid, "models", mid), mobj)
+        if orig_mid is not None and mid != orig_mid and orig_mid in ex_m:
+            upd = core.splice_jsonc_path(upd, ("providers", pid, "models", orig_mid), delete=True)
         cs = ex_p.get("settings") if isinstance(ex_p.get("settings"), dict) else {}
         if base_url and base_url != cs.get("baseURL"):
             upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "baseURL"), base_url)
+        if base_url and "baseUrl" in cs:
+            upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "baseUrl"), delete=True)
         if ac and ac.lower() != "none" and ac != cs.get("apiKey"):
             upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "apiKey"), ac)
-        elif ac.lower() == "none" and isinstance(cs.get("apiKey"), str) and cs["apiKey"].startswith(("{env:", "{file:")):
+        elif (not ac or ac.lower() == "none") and isinstance(cs.get("apiKey"), str) and cs["apiKey"].startswith(("{env:", "{file:")):
             upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "apiKey"), delete=True)
     else:
         settings: dict[str, object] = {"baseURL": base_url}
@@ -175,17 +184,27 @@ def parse_candidates(entry: object) -> list[tuple[str, str, str, str]]:
             out.append((prov, name, var, mid) if sep else ("-", mid, var, mid))
     return out
 
+def _with_dv(x: object, dv: str) -> object:
+    if not dv:
+        return x
+    if isinstance(x, dict):
+        return x if x.get("variant") else {**x, "variant": dv}
+    return {"id": x, "variant": dv} if isinstance(x, str) else x
+
 def _set_role_primary(entry: Mapping[str, object] | None, model_id: str, variant: str) -> dict:
     ent = dict(entry) if isinstance(entry, Mapping) else {}
-    om = ent.get("model")
+    om, dv = ent.get("model"), str(ent.get("variant") or "")
     if isinstance(om, list) and len(om) > 1:
         rest = [x for x in om[1:] if (x.get("id") if isinstance(x, dict) else x) != model_id]
-        if any(isinstance(x, dict) for x in om):
-            head: object = {"id": model_id, **({"variant": variant} if variant else {})}
-            ent["model"] = [head, *rest]
-            ent.pop("variant", None)
-            return ent
-        ent["model"] = [model_id, *rest]
+        if rest:
+            if any(isinstance(x, dict) for x in om) or variant != dv:
+                head: object = {"id": model_id, **({"variant": variant} if variant else {})}
+                ent["model"] = [head, *(_with_dv(x, dv) for x in rest)]
+                ent.pop("variant", None)
+                return ent
+            ent["model"] = [model_id, *rest]
+        else:
+            ent["model"] = model_id
     else:
         ent["model"] = model_id
     if variant:
@@ -199,7 +218,13 @@ def _cycle_role_variant(entry: Mapping[str, object] | None, active_idx: int, opt
     om, dv = ent.get("model"), str(ent.get("variant") or "")
     if isinstance(om, list) and om:
         chain = list(om)
-        ti = max(0, min(active_idx, len(chain) - 1))
+        valid = [
+            j for j, x in enumerate(chain)
+            if (isinstance(x, dict) and str(x.get("id") or "").strip()) or (isinstance(x, str) and x.strip())
+        ]
+        if not valid:
+            return ent
+        ti = valid[max(0, min(active_idx, len(valid) - 1))]
         cur, is_obj = chain[ti], isinstance(chain[ti], dict)
         cv = str((cur.get("variant") if is_obj else None) or dv)
         nxt = opts[((opts.index(cv) if cv in opts else 0) + step) % len(opts)]
@@ -207,11 +232,8 @@ def _cycle_role_variant(entry: Mapping[str, object] | None, active_idx: int, opt
             chain[ti] = {**(dict(cur) if is_obj else {"id": str(cur)}), **({"variant": nxt} if nxt else {})}
             if not nxt:
                 chain[ti].pop("variant", None)
-            if not nxt and dv:
-                chain = [
-                    x if j == ti else ({**x, "variant": dv} if isinstance(x, dict) and not x.get("variant") else ({"id": x, "variant": dv} if isinstance(x, str) else x))
-                    for j, x in enumerate(chain)
-                ]
+            if dv and (not nxt or all(isinstance(x, dict) for x in chain)):
+                chain = [x if j == ti else _with_dv(x, dv) for j, x in enumerate(chain)]
                 ent.pop("variant", None)
             elif all(isinstance(x, dict) for x in chain):
                 ent.pop("variant", None)
@@ -287,11 +309,12 @@ def detect_provider_info(env: Mapping[str, str], cdir: Path, ddir: Path) -> tupl
                         if isinstance(lbl, str) and "oauth" in lbl.lower():
                             oauth_ids.add(pid)
                 from_db = True
-            except sqlite3.Error:
-                with suppress(sqlite3.Error):
-                    q2 = "SELECT DISTINCT integration_id FROM credential WHERE integration_id IS NOT NULL"
-                    ready.update(pid for (pid,) in conn.execute(q2) if isinstance(pid, str) and pid)
-                    from_db = True
+            except sqlite3.Error as exc:
+                if "no such column" in str(exc).lower():
+                    with suppress(sqlite3.Error):
+                        q2 = "SELECT DISTINCT integration_id FROM credential WHERE integration_id IS NOT NULL"
+                        ready.update(pid for (pid,) in conn.execute(q2) if isinstance(pid, str) and pid)
+                        from_db = True
         finally:
             conn.close()
     if not from_db and (ddir / "auth.json").is_file():
@@ -336,8 +359,12 @@ def list_sessions(db_path: Path, cwd: Path, limit: int = 20, now: float | None =
         conn.close()
 
 def _perm_and_legacy_checks(cdir: Path, ddir: Path, sec_env: Path) -> list[tuple[str, str]]:
-    out = [("warn", f"legacy {cdir / f} coexists with .jsonc (OpenCode loads both)")
-           for f in ("opencode.json", "oh-my-opencode-slim.json") if (cdir / f).exists()]
+    out = [
+        ("warn", f"legacy {cdir / f'{stem}.json'} coexists with .jsonc (OpenCode loads both)")
+        for stem in ("opencode", "oh-my-opencode-slim")
+        if ((cdir / f"{stem}.json").exists() or (cdir / f"{stem}.json").is_symlink())
+        and ((cdir / f"{stem}.jsonc").exists() or (cdir / f"{stem}.jsonc").is_symlink())
+    ]
     for s in (sec_env, ddir / "opencode.db", ddir / "auth.json"):
         if s.exists():
             p = s.stat().st_mode & 0o777
@@ -421,14 +448,14 @@ def render_lineup_lines(card: dict) -> list[str]:
     return [*lines, "", *tail] if tail else lines
 
 def discover_models(cdir: Path, env: Mapping[str, str], ddir: Path) -> list[dict]:
-    auth_map, cat = detect_provider_info(env, cdir, ddir)[0], {}
+    auth_map, cat = detect_provider_auth(env, cdir, ddir), {}
     if (oc_bin := shutil.which("opencode")) is not None:
         with suppress(Exception):
             p = subprocess.run([oc_bin, "models", "--standalone"], capture_output=True, text=True,
                                timeout=15, env={**env, "OPENCODE_CONFIG_PROJECT_DISABLE": "1"})
             if p.returncode == 0:
                 for ln in p.stdout.splitlines():
-                    if "/" in (m := ln.strip()) and not m.startswith("#"):
+                    if core.validate_model_id(m := ln.strip())[0]:
                         cat[m] = {"id": m}
     if (oc_cfg := opencode_cfg_path(cdir)).is_file():
         provs = core.read_jsonc_obj(oc_cfg)[0].get("providers") or {}
@@ -436,7 +463,8 @@ def discover_models(cdir: Path, env: Mapping[str, str], ddir: Path) -> list[dict
             models = pcfg.get("models") if isinstance(pcfg, dict) and isinstance(pcfg.get("models"), dict) else {}
             for mid, mcfg in models.items():
                 if isinstance(mcfg, dict):
-                    ctx = int((mcfg.get("limit") or {}).get("context") or 0) if isinstance(mcfg.get("limit"), dict) else 0
+                    lim = mcfg.get("limit") if isinstance(mcfg.get("limit"), dict) else {}
+                    ctx = core._safe_int(lim.get("context"), 0)
                     raw_v = mcfg.get("variants") if isinstance(mcfg.get("variants"), list) else []
                     vl = [str(v["id"]) for v in raw_v if isinstance(v, dict) and v.get("id")]
                     det = " · ".join(x for x in (f"{ctx // 1000}k" if ctx >= 1000 else "", str(mcfg.get("name") or "")) if x)
@@ -452,7 +480,7 @@ def discover_models(cdir: Path, env: Mapping[str, str], ddir: Path) -> list[dict
     items = [
         {"id": mid, "provider": (prov := mid.partition("/")[0]), "badge": auth_map.get(prov, ""),
          "ready": prov in auth_map, "detail": ent.get("detail", ""), "variants": ent.get("variants", DEFAULT_VARIANTS)}
-        for mid, ent in sorted(cat.items())
+        for mid, ent in cat.items()
     ]
     items.sort(key=lambda x: (0 if x["ready"] else 1, x["id"]))
     return items
@@ -507,22 +535,26 @@ def collect_doctor_checks(
     if not (oc_bin := shutil.which("opencode")):
         checks.append(("fail", "opencode binary not found on PATH"))
     else:
-        p = subprocess.run([oc_bin, "--version"], capture_output=True, text=True)
-        ver = (p.stdout or p.stderr).strip()
-        m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
-        ok_v = p.returncode == 0 and m is not None and int(m.group(1)) >= 2
-        checks.append(("ok" if ok_v else "fail", ver if ver.startswith("opencode") else f"opencode {ver or 'error'}"))
+        try:
+            p = subprocess.run([oc_bin, "--version"], capture_output=True, text=True, timeout=5)
+            ver = (p.stdout or p.stderr).strip()
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
+            ok_v = p.returncode == 0 and m is not None and int(m.group(1)) >= 2
+            checks.append(("ok" if ok_v else "fail", ver if ver.startswith("opencode") else f"opencode {ver or 'error'}"))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            checks.append(("fail", f"opencode --version failed: {exc}"))
     amd = Path.home() / ".agents" / "AGENTS.md"
     checks.append(("ok" if amd.is_file() else "fail", f"{amd} {'present' if amd.is_file() else 'missing'}"))
-    _slim_ok = lambda d: any(
+    _slim_ok = lambda d: isinstance(d, dict) and isinstance(d.get("plugins"), list) and any(
         (isinstance(x, str) and x.startswith("oh-my-opencode-slim"))
         or (isinstance(x, dict) and str(x.get("package", "")).startswith("oh-my-opencode-slim"))
-        for x in d.get("plugins", [])
+        for x in d["plugins"]
     )
-    for fname, chk in (
-        ("opencode.jsonc", _slim_ok),
-        ("oh-my-opencode-slim.jsonc", lambda d: isinstance(d.get("presets"), dict) and d.get("preset") in d["presets"]),
-    ):
+    _presets_ok = lambda d: (
+        isinstance(d, dict) and isinstance(d.get("presets"), dict)
+        and isinstance(d.get("preset"), str) and isinstance(d["presets"].get(d["preset"]), dict)
+    )
+    for fname, chk in (("opencode.jsonc", _slim_ok), ("oh-my-opencode-slim.jsonc", _presets_ok)):
         try:
             ok = chk(parse_jsonc((cdir / fname).read_text(encoding="utf-8")))
             checks.append(("ok" if ok else "fail", f"{fname} parsed ({'valid' if ok else 'missing required entry'})"))
@@ -530,26 +562,32 @@ def collect_doctor_checks(
             checks.append(("fail", f"{cdir / fname}: {exc}"))
     checks.extend(_perm_and_legacy_checks(cdir, ddir, sec_env))
     if oc_bin:
-        sp = subprocess.run([oc_bin, "service", "status"], capture_output=True, text=True)
-        st = ((sp.stdout or sp.stderr).strip().splitlines() or [""])[0].strip()
-        if sp.returncode != 0:
-            checks.append(("warn", f"opencode service status exited {sp.returncode}" + (f": {st}" if st else "")))
-        elif st.lower() == "stopped":
-            checks.append(("ok", "opencode service stopped"))
-        else:
-            checks.append(("warn", f"opencode service {st or 'active'} (oc uses --standalone)"))
-        p = subprocess.run([oc_bin, "debug", "agents", "--standalone"], capture_output=True, text=True,
-                           env={**os.environ, "OPENCODE_CONFIG_PROJECT_DISABLE": "1"})
-        if p.returncode != 0:
-            checks.append(("fail", f"opencode debug agents --standalone exited {p.returncode}"))
-        else:
-            try:
-                loaded = {a.get("id") for a in json.loads(p.stdout) if isinstance(a, dict)}
-                miss = [r for r in ROLES if r not in loaded]
-                checks.append(("ok" if not miss else "fail",
-                               "all 5 agents loaded" if not miss else f"missing agents: {', '.join(miss)}"))
-            except Exception as exc:
-                checks.append(("fail", f"failed parsing debug agents output: {exc}"))
+        try:
+            sp = subprocess.run([oc_bin, "service", "status"], capture_output=True, text=True, timeout=5)
+            st = ((sp.stdout or sp.stderr).strip().splitlines() or [""])[0].strip()
+            if sp.returncode != 0:
+                checks.append(("warn", f"opencode service status exited {sp.returncode}" + (f": {st}" if st else "")))
+            elif st.lower() == "stopped":
+                checks.append(("ok", "opencode service stopped"))
+            else:
+                checks.append(("warn", f"opencode service {st or 'active'} (oc uses --standalone)"))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            checks.append(("warn", f"opencode service status failed: {exc}"))
+        try:
+            p = subprocess.run([oc_bin, "debug", "agents", "--standalone"], capture_output=True, text=True, timeout=15,
+                               env={**os.environ, "OPENCODE_CONFIG_PROJECT_DISABLE": "1"})
+            if p.returncode != 0:
+                checks.append(("fail", f"opencode debug agents --standalone exited {p.returncode}"))
+            else:
+                try:
+                    loaded = {a.get("id") for a in json.loads(p.stdout) if isinstance(a, dict)}
+                    miss = [r for r in ROLES if r not in loaded]
+                    checks.append(("ok" if not miss else "fail",
+                                   "all 5 agents loaded" if not miss else f"missing agents: {', '.join(miss)}"))
+                except Exception as exc:
+                    checks.append(("fail", f"failed parsing debug agents output: {exc}"))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            checks.append(("fail", f"opencode debug agents --standalone failed: {exc}"))
     return checks
 
 def cmd_doctor() -> int:
@@ -594,10 +632,9 @@ def apply_launch_env(
 ) -> dict[str, str]:
     if solo:
         env["OH_MY_OPENCODE_SLIM_DISABLE"] = "1"
-        if from_tui:
-            env.pop("OH_MY_OPENCODE_SLIM_PRESET", None)
+        env.pop("OH_MY_OPENCODE_SLIM_PRESET", None)
     else:
-        if from_tui:
+        if from_tui or preset is not None:
             env.pop("OH_MY_OPENCODE_SLIM_DISABLE", None)
         if preset is not None:
             env["OH_MY_OPENCODE_SLIM_PRESET"] = preset
@@ -638,12 +675,11 @@ def _run_tui(
         sel = lst.select(ui, f"oc {VERSION} · Sessions ({len(items)})", f"* {cwd.name or str(cwd)}", keys)
         return items[sel]["id"] if sel is not None else None
 
-    def _screen_fallbacks(ui: tui.Frame, role: str, entry: dict) -> bool:
+    def _screen_fallbacks(ui: tui.Frame, role: str, entry: dict, amap: Mapping[str, str]) -> bool:
         raw_m = entry.get("model")
         init_chain = list(raw_m) if isinstance(raw_m, list) else ([raw_m] if raw_m else [])
 
         def _rows(items: list) -> list[tuple[str, str, str]]:
-            amap = detect_provider_auth(env, cdir, ddir)
             out = []
             for i, it in enumerate(items):
                 mid = str(it.get("id") or "") if isinstance(it, dict) else str(it)
@@ -661,22 +697,38 @@ def _run_tui(
                 entry["model"] = str(chain[0].get("id") or "")
                 if v := chain[0].get("variant"):
                     entry["variant"] = v
-                else:
-                    entry.pop("variant", None)
             else:
                 entry["model"] = chain[0] if len(chain) == 1 and isinstance(chain[0], str) else chain
         return changed
+
+    def _model_variants(full_id: str) -> tuple[str, ...]:
+        for it in cache.get("models", ()):
+            if it["id"] == full_id and it.get("variants"):
+                return tuple(it["variants"])
+        prov, _, mid = full_id.partition("/")
+        if prov and mid and (oc_cfg := opencode_cfg_path(cdir)).is_file():
+            provs = core.read_jsonc_obj(oc_cfg)[0].get("providers")
+            pcfg = provs.get(prov) if isinstance(provs, dict) else None
+            models = pcfg.get("models") if isinstance(pcfg, dict) else None
+            mcfg = models.get(mid) if isinstance(models, dict) else None
+            if isinstance(mcfg, dict) and isinstance(mcfg.get("variants"), list):
+                if vl := [str(v["id"]) for v in mcfg["variants"] if isinstance(v, dict) and v.get("id")]:
+                    return ("", *vl)
+        return DEFAULT_VARIANTS
 
     def _screen_edit_lineup(ui: tui.Frame, preset: str) -> str | None:
         tpath, scope, pcfg, err = core.resolve_preset_target(slim_path(cdir), find_project_slim(cwd), preset)
         if err or tpath is None or pcfg is None:
             ui.notice("Edit Lineup", err or f"Preset '{preset}' not found")
             return preset
-        box: dict[str, object] = {"pcfg": pcfg, "agents": pcfg["agents"] if isinstance(pcfg.get("agents"), dict) else pcfg, "res": []}
+        box: dict[str, object] = {
+            "pcfg": pcfg, "agents": pcfg["agents"] if isinstance(pcfg.get("agents"), dict) else pcfg,
+            "res": [], "auth": detect_provider_auth(env, cdir, ddir),
+        }
 
         def _render():
-            agents = box["agents"]
-            res = [resolve_role(r, agents.get(r), detect_provider_auth(env, cdir, ddir)) for r in ROLES]
+            agents, amap = box["agents"], box["auth"]
+            res = [resolve_role(r, agents.get(r), amap) for r in ROLES]
             box["res"] = res
             cok, rnote = check_cross_family(res[0], res[1:])
             unready = sorted({r["provider"] for r in res if not r["ready"] and r["provider"] != "-"})
@@ -695,13 +747,13 @@ def _run_tui(
                 return False
             if k == "f":
                 ent = dict(agents.get(role)) if isinstance(agents.get(role), dict) else {}
-                if _screen_fallbacks(ui, role, ent):
+                if _screen_fallbacks(ui, role, ent, box["auth"]):
                     agents[role] = ent
                     return True
                 return False
-            opts = next((tuple(it["variants"]) for it in cache.get("models", ())
-                         if it["id"] == cr["full_id"] and it.get("variants")), DEFAULT_VARIANTS)
-            agents[role] = _cycle_role_variant(agents.get(role), cr["fallback_index"], opts, -1 if k == "Left" else 1)
+            if cr["full_id"] == "-":
+                return False
+            agents[role] = _cycle_role_variant(agents.get(role), cr["fallback_index"], _model_variants(cr["full_id"]), -1 if k == "Left" else 1)
             return True
 
         def _save(new_name: str, old_name: str | None = None) -> str | None:
@@ -713,9 +765,10 @@ def _run_tui(
 
         def _reload(cur_name: str) -> bool:
             dn = core.read_jsonc_obj(tpath)[0]
-            if isinstance(dn.get("presets"), dict) and cur_name in dn["presets"]:
+            if isinstance(dn.get("presets"), dict) and isinstance(dn["presets"].get(cur_name), dict):
                 box["pcfg"] = copy.deepcopy(dn["presets"][cur_name])
                 box["agents"] = box["pcfg"]["agents"] if isinstance(box["pcfg"].get("agents"), dict) else box["pcfg"]
+                box["auth"] = detect_provider_auth(env, cdir, ddir)
                 return True
             return False
 
@@ -746,7 +799,8 @@ def _run_tui(
                         out.append({
                             "pid": pid, "mid": mid, "name": str(mcfg.get("name") or mid), "base_url": burl,
                             "auth": ak if ak.startswith(("{env:", "{file:")) else "none",
-                            "context": int(lim.get("context") or 131072), "output": int(lim.get("output") or 32768),
+                            "context": core._safe_int(lim.get("context"), 131072, min_val=1),
+                            "output": core._safe_int(lim.get("output"), 32768, min_val=1),
                             "vision": "image" in (caps.get("input") if isinstance(caps.get("input"), list) else []),
                             "reasoning": bool(reas.get("supported", True)) if isinstance(reas, dict) else bool(reas),
                         })
@@ -755,9 +809,15 @@ def _run_tui(
         def _form(init: dict | None) -> str:
             ex_p = (core.read_jsonc_obj(oc_cfg)[0].get("providers") or {}) if oc_cfg.is_file() else {}
             d = init or {}
+            def _pid_val(v: str, _av: Mapping[str, str]) -> str | None:
+                s = v.strip()
+                if not core.PID_RE.fullmatch(s):
+                    return "Use [A-Za-z0-9_-]"
+                if init and s != d["pid"]:
+                    return "Keep Provider ID on edit (add new to move)"
+                return None
             fields = [
-                {"key": "pid", "label": "Provider ID", "value": d.get("pid", ""), "hint": "e.g. local-llm",
-                 "validator": lambda v, _: None if core.PID_RE.fullmatch(v.strip()) else "Use [A-Za-z0-9_-]"},
+                {"key": "pid", "label": "Provider ID", "value": d.get("pid", ""), "hint": "e.g. local-llm", "validator": _pid_val},
                 {"key": "mid", "label": "Model ID", "value": d.get("mid", ""), "hint": "API model name",
                  "validator": lambda v, _: None if _MID_RE.fullmatch(v.strip()) else "1..120 ASCII chars"},
                 {"key": "name", "label": "Display Name", "value": d.get("name", ""), "hint": "Friendly label"},
@@ -778,6 +838,7 @@ def _run_tui(
                     base_url=vals["base_url"].strip(), auth=vals["auth"].strip(),
                     context=int(vals["context"].strip()), output=int(vals["output"].strip()),
                     vision=vals["vision"] == "yes", reasoning=vals["reasoning"] == "yes",
+                    orig_mid=d["mid"] if init else None,
                 )
                 cache.pop("models", None)
                 return f"✓ Saved {vals['pid'].strip()}/{vals['mid'].strip()}"
@@ -895,16 +956,16 @@ def main(argv: list[str]) -> int:
     if argv in (["--version"], ["-V"]):
         return print(f"oc {VERSION}") or 0
     if argv and argv[0] in ("presets", "use", "doctor", "init"):
-        if argv[0] == "presets":
-            return cmd_presets()
-        if argv[0] == "doctor":
-            return cmd_doctor()
+        if argv[0] in ("presets", "doctor"):
+            if len(argv) > 1:
+                return print(f"usage: oc {argv[0]}", file=sys.stderr) or 2
+            return cmd_presets() if argv[0] == "presets" else cmd_doctor()
         if argv[0] == "use":
             return cmd_use(argv[1]) if len(argv) == 2 and argv[1] else (print("usage: oc use <preset>", file=sys.stderr) or 2)
         script = Path.home() / ".agents" / "scripts" / "project-init.py"
         if not script.is_file():
             return print(f"error: project-init script not found: {script}", file=sys.stderr) or 1
-        os.execvp("python3", ["python3", str(script), *argv[1:]])
+        os.execv(sys.executable, [sys.executable, "-B", str(script), *argv[1:]])
 
     preset, solo, oc_args, i = None, False, [], 0
     while i < len(argv):
@@ -937,8 +998,11 @@ def main(argv: list[str]) -> int:
     if preset is not None:
         mp = core.load_merged_presets(slim_path(cdir), find_project_slim(cwd), preset=preset, missing_label="config")
         if preset not in mp["presets"]:
+            if not mp["names"] and mp["blockers"]:
+                return print(f"error: {mp['blockers'][0]}", file=sys.stderr) or 2
             avail = ", ".join(mp["names"]) or "none"
-            return print(f"error: unknown preset '{preset}' (available: {avail})", file=sys.stderr) or 2
+            extra = f" ({'; '.join(mp['notes'])})" if mp["notes"] else ""
+            return print(f"error: unknown preset '{preset}' (available: {avail}){extra}", file=sys.stderr) or 2
     env, sec_env = dict(os.environ), secrets_env_path()
     load_secrets(sec_env, env)
     apply_env_aliases(env)

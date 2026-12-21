@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 OPENCODE_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
 OCTET_DIR="$HOME/.octet"
 OCT_DIR="${OCT_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/occams-octet}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+[[ "$BIN_DIR" != "/" ]] && BIN_DIR="${BIN_DIR%/}"
 
 DRY_RUN=false
 MIGRATE_V1=false
@@ -55,18 +56,36 @@ if ! $EXPLICIT_TARGET; then
   fi
 fi
 
+if $MIGRATE_V1 && ! $INSTALL_OC; then
+  echo "error: --migrate-v1 applies to OpenCode (oc) only" >&2
+  exit 2
+fi
+
 run() {
-  if $DRY_RUN; then echo "[dry-run] $*"; else "$@"; fi
+  if $DRY_RUN; then
+    printf '[dry-run]'
+    printf ' %q' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
 }
 
 link_file() {
-  local src="$1" dst="$2"
+  local src="$1" dst="$2" src_dir dst_dir src_b="${1%/}" dst_b="${2%/}"
+  src_b="${src_b##*/}"
+  dst_b="${dst_b##*/}"
+  src_dir="$(CDPATH='' cd -P -- "$(dirname -- "$src")" && pwd -P)"
+  dst_dir="$(CDPATH='' cd -P -- "$(dirname -- "$dst")" 2>/dev/null && pwd -P || true)"
+  if [[ -n "$dst_dir" && "$src_dir/$src_b" == "$dst_dir/$dst_b" ]]; then
+    return 0
+  fi
   if [[ ! -L "$dst" && -d "$dst" ]]; then
     echo "error: $dst is a directory; refusing to overwrite" >&2
     return 1
   fi
   if [[ -L "$dst" ]]; then
-    run ln -sfn "$src" "$dst"
+    run ln -sfn -- "$src" "$dst"
     return 0
   fi
   if [[ -e "$dst" ]]; then
@@ -74,8 +93,8 @@ link_file() {
       echo "error: $dst is not a regular file or symlink; refusing to overwrite" >&2
       return 1
     fi
-    if command -v cmp >/dev/null 2>&1 && cmp -s "$src" "$dst"; then
-      run ln -sfn "$src" "$dst"
+    if command -v cmp >/dev/null 2>&1 && cmp -s -- "$src" "$dst"; then
+      run ln -sfn -- "$src" "$dst"
       return 0
     fi
     local ts bak n=1
@@ -85,14 +104,14 @@ link_file() {
       bak="$dst.bak.$ts.$n"
       n=$((n + 1))
     done
-    run mv "$dst" "$bak"
+    run mv -- "$dst" "$bak"
     if $DRY_RUN; then
       echo "(dry-run) [backup] would move differing file $dst -> $bak"
     else
       echo "[backup] moved differing file $dst -> $bak"
     fi
   fi
-  run ln -sfn "$src" "$dst"
+  run ln -sfn -- "$src" "$dst"
 }
 
 copy_starter() {
@@ -106,7 +125,7 @@ copy_starter() {
   elif [[ -e "$dst" || -L "$dst" ]]; then
     echo "[keep] $dst already exists (leaving customizations intact)"
   else
-    run cp "$src" "$dst"
+    run cp -- "$src" "$dst"
   fi
 }
 
@@ -115,13 +134,19 @@ install_oc() {
     opencode.json oh-my-opencode-slim.json tui.json
     model-profile.jsonc package.json bun.lock package-lock.json
   )
+  local f cfg conflict
   if $MIGRATE_V1; then
-    local backup_dir="$OPENCODE_DIR/.v1-backup-$(date +%Y%m%d-%H%M%S)"
-    local moved=false
+    local ts backup_dir n=1 moved=false
+    ts="$(date +%Y%m%d-%H%M%S)"
+    backup_dir="$OPENCODE_DIR/.v1-backup-$ts"
+    while [[ -e "$backup_dir" || -L "$backup_dir" ]]; do
+      backup_dir="$OPENCODE_DIR/.v1-backup-$ts.$n"
+      n=$((n + 1))
+    done
     for f in "${legacy_files[@]}"; do
       if [[ -e "$OPENCODE_DIR/$f" || -L "$OPENCODE_DIR/$f" ]]; then
-        $moved || { run mkdir -p "$backup_dir"; moved=true; }
-        run mv "$OPENCODE_DIR/$f" "$backup_dir/$f"
+        $moved || { run mkdir -p -- "$backup_dir"; moved=true; }
+        run mv -- "$OPENCODE_DIR/$f" "$backup_dir/$f"
       fi
     done
     if $moved; then
@@ -133,8 +158,8 @@ install_oc() {
     fi
   fi
 
-  run mkdir -p "$OPENCODE_DIR" "$BIN_DIR"
-  run chmod +x "$REPO_DIR/bin/oc"
+  run mkdir -p -- "$OPENCODE_DIR" "$BIN_DIR"
+  [[ -x "$REPO_DIR/bin/oc" ]] || run chmod +x -- "$REPO_DIR/bin/oc"
   link_file "$REPO_DIR/config/opencode/AGENTS.md" "$OPENCODE_DIR/AGENTS.md"
   link_file "$REPO_DIR/bin/oc" "$BIN_DIR/oc"
 
@@ -150,7 +175,8 @@ install_oc() {
 }
 
 install_oct() {
-  run mkdir -p "$OCTET_DIR" "$OCT_DIR" "$BIN_DIR"
+  local f
+  run mkdir -p -- "$OCTET_DIR" "$OCT_DIR" "$BIN_DIR"
 
   if [[ ! -L "$OCTET_DIR/config.toml" && -d "$OCTET_DIR/config.toml" ]]; then
     echo "error: $OCTET_DIR/config.toml is a directory (expected a regular file)" >&2
@@ -163,12 +189,14 @@ install_oct() {
   elif [[ -e "$OCTET_DIR/config.toml" ]]; then
     echo "[keep] $OCTET_DIR/config.toml already exists (leaving customizations intact)"
   else
-    run cp "$REPO_DIR/config/octet/config.toml" "$OCTET_DIR/config.toml"
+    run cp -- "$REPO_DIR/config/octet/config.toml" "$OCTET_DIR/config.toml"
   fi
 
   copy_starter "$REPO_DIR/config/octet/presets.jsonc" "$OCT_DIR/presets.jsonc"
 
-  run chmod +x "$REPO_DIR/bin/oct" "$REPO_DIR/extensions/occams-lineup/occams-lineup"
+  for f in "$REPO_DIR/bin/oct" "$REPO_DIR/extensions/occams-lineup/occams-lineup"; do
+    [[ -x "$f" ]] || run chmod +x -- "$f"
+  done
   link_file "$REPO_DIR/bin/oct" "$BIN_DIR/oct"
 }
 

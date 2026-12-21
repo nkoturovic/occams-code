@@ -6,7 +6,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-import json
+import json, re
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,6 +20,10 @@ DEFAULT_PROFILES: dict[str, tuple[str, list[str]]] = {
     "implementer": ("test-analysis", ["read", "edit", "write", "bash"]),
     "reviewer": ("review", ["read", "bash"]),
 }
+VALID_PROFILES = frozenset(p for p, _ in DEFAULT_PROFILES.values())
+VALID_TOOLS = frozenset({"read", "edit", "write", "bash"})
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_MD_BAD = str.maketrans({"`": "", "|": "", "\r": " ", "\n": " ", "\t": " "})
 
 class _RpcError(Exception):
     def __init__(self, code: int, message: str) -> None:
@@ -34,12 +38,22 @@ def _log(msg: str) -> None:
     except OSError:
         pass
 
+def _bad_const(tok: str) -> Any:
+    raise ValueError(f"invalid JSON constant: {tok}")
+
+def _safe_id(val: Any) -> str | int | None:
+    if val is None or isinstance(val, bool) or not isinstance(val, (str, int)):
+        return None
+    if isinstance(val, str) and len(val.encode("utf-8")) > 4096:
+        return None
+    return val
+
 def _send(payload: Mapping[str, Any]) -> None:
     raw = (json.dumps(dict(payload), separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     if len(raw) > MAX_BYTES:
         _log("outbound JSON-RPC response exceeded size limit")
-        err = {"jsonrpc": "2.0", "id": payload.get("id"), "error": {"code": -32603, "message": "response exceeds size limit"}}
-        raw = (json.dumps(err, separators=(",", ":")) + "\n").encode("utf-8")
+        err = {"jsonrpc": "2.0", "id": _safe_id(payload.get("id")), "error": {"code": -32603, "message": "response exceeds size limit"}}
+        raw = (json.dumps(err, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
     sys.stdout.buffer.write(raw)
     sys.stdout.buffer.flush()
 
@@ -63,19 +77,32 @@ def _parse_lineup(raw: str | None) -> dict[str, Any] | None:
     if not raw or not raw.strip():
         return None
     try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
+        parsed = json.loads(raw, parse_constant=_bad_const)
+    except (json.JSONDecodeError, ValueError):
         _log("ignoring invalid --occams-lineup-json payload")
         return None
     return parsed if isinstance(parsed, dict) else None
 
+def _clean_text(val: Any, fallback: str = "", *, max_len: int = 160) -> str:
+    s = " ".join(_CTRL_RE.sub("", str(val or "").translate(_MD_BAD)).split())[:max_len]
+    return s or fallback
+
 def _clean_id(val: Any) -> str:
-    text = str(val or "").strip()
+    text = _clean_text(val)
     return "inherit" if not text or text == "-" else text
 
 def _clean_reasoning(val: Any) -> str:
     text = str(val or "").strip().lower()
     return text if text in VALID_REASONING else "inherit"
+
+def _nonneg_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        n = int(val)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return n if n > 0 else 0
 
 def _role_rows(lineup: Mapping[str, Any]) -> list[dict[str, Any]]:
     roles_raw = lineup.get("roles") if isinstance(lineup.get("roles"), Mapping) else {}
@@ -84,17 +111,19 @@ def _role_rows(lineup: Mapping[str, Any]) -> list[dict[str, Any]]:
         entry = roles_raw.get(name)
         if not isinstance(entry, Mapping):
             continue
-        raw_model = str(entry.get("model") or "").strip()
+        raw_model = _clean_text(entry.get("model"))
         if not raw_model or raw_model == "-":
             continue
         prof_def, tools_def = DEFAULT_PROFILES.get(name, ("explore", ["read", "bash"]))
+        raw_prof = str(entry.get("profile") or "").strip()
+        profile = raw_prof if raw_prof in VALID_PROFILES else prof_def
         raw_tools = entry.get("tools")
-        tools = [str(t) for t in raw_tools if isinstance(t, str)] if isinstance(raw_tools, list) and raw_tools else list(tools_def)
+        tools = list(dict.fromkeys(t for t in raw_tools if isinstance(t, str) and t in VALID_TOOLS)) if isinstance(raw_tools, list) else []
         rows.append({
             "role": name, "provider": "inherit" if raw_model == "inherit" else _clean_id(entry.get("provider")),
-            "auth": str(entry.get("auth") or "").strip(), "model": raw_model,
-            "reasoning": _clean_reasoning(entry.get("reasoning")), "profile": str(entry.get("profile") or prof_def),
-            "tools": tools, "fallbacks": int(entry.get("fallbacks") or 0), "ready": bool(entry.get("ready", True)),
+            "auth": _clean_text(entry.get("auth"), max_len=24), "model": raw_model,
+            "reasoning": _clean_reasoning(entry.get("reasoning")), "profile": profile,
+            "tools": tools or list(tools_def), "fallbacks": _nonneg_int(entry.get("fallbacks")), "ready": bool(entry.get("ready", True)),
         })
     return rows
 
@@ -104,12 +133,12 @@ def _fmt_prov(prov: str, auth: str, ready: bool) -> str:
 
 def _review_status(lineup: Mapping[str, Any]) -> str:
     note = lineup.get("review_note")
-    if isinstance(note, str) and note.strip():
-        return note.strip()
+    if isinstance(note, str) and (cleaned := _clean_text(note, max_len=160)):
+        return cleaned
     return "Cross-family review verified" if lineup.get("cross_family", True) else "Same-family review (check model diversity)"
 
 def render_context(lineup: Mapping[str, Any]) -> str:
-    preset = str(lineup.get("preset") or "default")
+    preset = _clean_text(lineup.get("preset"), "default", max_len=64)
     lead = lineup.get("lead") if isinstance(lineup.get("lead"), Mapping) else {}
     roles = _role_rows(lineup)
     lines = [
@@ -131,7 +160,7 @@ def render_context(lineup: Mapping[str, Any]) -> str:
     ])
     if not lineup.get("cross_family", True):
         lines.append("- **Same-family warning:** Active reviewer shares a family with lead/implementer; pick an alternate ready family via `subagent_models` or explicitly label the review `same-family (reduced independence)`.")
-    if str(lead.get("auth") or "").strip() == "local" or any(r["auth"] == "local" for r in roles):
+    if _clean_text(lead.get("auth"), max_len=24) == "local" or any(r["auth"] == "local" for r in roles):
         raw_slots = lineup.get("local_slots")
         local_slots = raw_slots if isinstance(raw_slots, int) and not isinstance(raw_slots, bool) else 0
         if local_slots > 1:
@@ -148,10 +177,14 @@ def render_command(lineup: Mapping[str, Any] | None) -> str:
     if lineup.get("mode") == "solo":
         return "Occams Lineup: solo mode (native Octet, extensions off)."
     lead = lineup.get("lead") if isinstance(lineup.get("lead"), Mapping) else {}
-    lead_fb = f" (+{int(lead.get('fallbacks') or 0)})" if lead.get("fallbacks") else ""
-    lead_prov = _fmt_prov(_clean_id(lead.get("provider")), str(lead.get("auth") or "").strip(), bool(lead.get("ready", True)))
+    lfb = _nonneg_int(lead.get("fallbacks"))
+    lead_fb = f" (+{lfb})" if lfb else ""
+    lead_auth = _clean_text(lead.get("auth"), max_len=24)
+    lead_prov = _fmt_prov(_clean_id(lead.get("provider")), lead_auth, bool(lead.get("ready", True)))
+    preset = _clean_text(lineup.get("preset"), "default", max_len=64)
+    mode = _clean_text(lineup.get("mode"), "team", max_len=24)
     lines = [
-        f"Occams Lineup · preset: {lineup.get('preset') or 'default'} · mode: {lineup.get('mode') or 'team'}",
+        f"Occams Lineup · preset: {preset} · mode: {mode}",
         f"Lead: {_clean_id(lead.get('model'))} · reasoning: {_clean_reasoning(lead.get('reasoning'))} · provider: {lead_prov}{lead_fb}", "",
     ]
     roles = _role_rows(lineup)
@@ -168,6 +201,9 @@ def render_command(lineup: Mapping[str, Any] | None) -> str:
     else:
         lines.append("(no subagent roles configured)")
     lines.extend(["", f"Review: {'✓' if lineup.get('cross_family', True) else '!'} {_review_status(lineup)}"])
+    raw_slots = lineup.get("local_slots")
+    if isinstance(raw_slots, int) and not isinstance(raw_slots, bool) and raw_slots > 0 and (lead_auth == "local" or any(r["auth"] == "local" for r in roles)):
+        lines.append(f"Local: Strata {raw_slots} slot{'s' if raw_slots != 1 else ''}")
     return "\n".join(lines)
 
 def handle_initialize(params: Any, state: dict[str, Any]) -> dict[str, Any]:
@@ -183,38 +219,54 @@ def handle_initialize(params: Any, state: dict[str, Any]) -> dict[str, Any]:
     req_raw, opt_raw = proto.get("required_features", []), proto.get("optional_features", [])
     if not isinstance(req_raw, list) or not isinstance(opt_raw, list):
         raise _RpcError(-32602, "required_features and optional_features must be lists")
-    req, opt = [f for f in req_raw if isinstance(f, str)], [f for f in opt_raw if isinstance(f, str)]
-    if bad := [f for f in req if f not in SUPPORTED_FEATURES]:
+    if not all(isinstance(f, str) for f in req_raw) or not all(isinstance(f, str) for f in opt_raw):
+        raise _RpcError(-32602, "feature names must be strings")
+    if bad := [f for f in req_raw if f not in SUPPORTED_FEATURES]:
         raise _RpcError(-32011, f"unsupported required features: {', '.join(bad)}")
     state["lineup"] = _parse_lineup(_extract_flag(params.get("flag_values"), FLAG_NAME))
     state["initialized"] = True
     return {
         "api_version": API_VERSION, "tools": [],
         "commands": [{"name": "lineup", "description": "Show active Occams preset, team roles, and cross-family review status", "usage": "/lineup"}],
-        "protocol": {"version": API_VERSION, "features": [f for f in dict.fromkeys(req + opt) if f in SUPPORTED_FEATURES],
+        "protocol": {"version": API_VERSION, "features": [f for f in dict.fromkeys(req_raw + opt_raw) if f in SUPPORTED_FEATURES],
                      "limits": {"max_concurrent_requests": 1}},
     }
+
+def _read_line(stream: Any) -> tuple[bytes | None, bool]:
+    raw = stream.readline(MAX_BYTES + 2)
+    if not raw:
+        return None, False
+    if raw.endswith(b"\n") or len(raw) < MAX_BYTES + 2:
+        trimmed = raw.rstrip(b"\r\n")
+        return trimmed, len(trimmed) > MAX_BYTES
+    while True:
+        chunk = stream.readline(65536)
+        if not chunk or chunk.endswith(b"\n"):
+            return b"", True
 
 def main() -> int:
     state: dict[str, Any] = {"initialized": False, "lineup": None}
     try:
-        for raw in sys.stdin.buffer:
-            if len(raw) > MAX_BYTES:
+        while True:
+            trimmed, too_big = _read_line(sys.stdin.buffer)
+            if trimmed is None:
+                break
+            if too_big:
                 _err(None, -32700, "JSON-RPC message exceeds size limit")
                 continue
-            if not (trimmed := raw.rstrip(b"\r\n")).strip():
+            if not trimmed.strip():
                 continue
             try:
-                msg = json.loads(trimmed.decode("utf-8"))
+                msg = json.loads(trimmed.decode("utf-8"), parse_constant=_bad_const)
             except UnicodeDecodeError:
                 _err(None, -32700, "invalid UTF-8 in JSON-RPC message")
                 continue
-            except json.JSONDecodeError as exc:
-                _err(None, -32700, f"invalid JSON: {exc.msg}")
+            except (json.JSONDecodeError, ValueError) as exc:
+                _err(None, -32700, f"invalid JSON: {getattr(exc, 'msg', str(exc))}")
                 continue
             if not isinstance(msg, Mapping) or msg.get("jsonrpc") != "2.0":
                 bad_id = msg.get("id") if isinstance(msg, Mapping) else None
-                _err(None if isinstance(bad_id, bool) else bad_id, -32600, "invalid JSON-RPC 2.0 request")
+                _err(_safe_id(bad_id), -32600, "invalid JSON-RPC 2.0 request")
                 continue
             has_id, req_id, method = ("id" in msg), msg.get("id"), msg.get("method")
             if has_id and (isinstance(req_id, bool) or not isinstance(req_id, (str, int, type(None)))):
@@ -222,7 +274,7 @@ def main() -> int:
                 continue
             if not isinstance(method, str) or not method:
                 if has_id:
-                    _err(req_id, -32600, "method must be a non-empty string")
+                    _err(_safe_id(req_id), -32600, "method must be a non-empty string")
                 continue
             if not has_id:
                 continue
@@ -243,8 +295,10 @@ def main() -> int:
                     res = [] if (not lu or lu.get("mode") == "solo") else [{"label": "occams-lineup", "content": render_context(lu), "placement": "system_suffix"}]
                     _send({"jsonrpc": "2.0", "id": req_id, "result": res})
                 elif method == "command/execute":
-                    if not isinstance(params, Mapping) or params.get("name") != "lineup":
-                        _err(req_id, -32601, f"unknown command: {params.get('name') if isinstance(params, Mapping) else None}")
+                    if not isinstance(params, Mapping):
+                        _err(req_id, -32602, "command/execute params must be an object")
+                    elif params.get("name") != "lineup":
+                        _err(req_id, -32601, f"unknown command: {params.get('name')}")
                     else:
                         _send({"jsonrpc": "2.0", "id": req_id, "result": {"text": render_command(state["lineup"]), "notifications": [], "context": []}})
                 else:
