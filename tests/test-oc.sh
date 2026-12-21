@@ -57,7 +57,7 @@ ok "install.sh dry-run, symlink-only layout, idempotency, --copy rejected, and -
 help_out="$(oc --help)"
 grep -q "oc presets" <<<"$help_out" || fail "oc --help missing presets"
 grep -q "oc --go" <<<"$help_out" || fail "oc --help missing --go"
-oc --version | grep -q "^oc 2\.2\.0$" || fail "oc --version mismatch: $(oc --version)"
+[[ "$(oc --version)" == "oc 3.0.0" ]] || fail "oc --version mismatch: $(oc --version)"
 out="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" oc presets)"
 for p in frontier plans deepseek openrouter api-max; do
   grep -q "$p" <<<"$out" || fail "missing preset $p in: $out"
@@ -70,7 +70,7 @@ grep -Eq '^  deepseek.*same!$' <<<"$out" || fail "deepseek should show same! rev
 out_env="$(env -i PATH="$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" XDG_DATA_HOME="$XDG_DATA_HOME" OPENCODE_CONFIG_DIR="$OPENCODE_CONFIG_DIR" OPENAI_API_KEY=sk-test DEEPSEEK_API_KEY=sk-ds oc presets)"
 grep -Eq '^\* frontier.*openai/gpt-6\.3-astra#high \(api\) \(\+2\).*deepseek/deepseek-flash#high \(api\) \(\+2\).*cross$' <<<"$out_env" || fail "oc presets did not resolve ready fallback with billing tags: $out_env"
 ! grep -Fq 'api$' <<<"$out_env" || fail "oc presets should never emit api$: $out_env"
-ok "oc --help, --version (2.2.0), and 5 starter presets (with billing tags, ! mark, REVIEW)"
+ok "oc --help, --version (3.0.0), and 5 starter presets (with billing tags, ! mark, REVIEW)"
 
 # 3. oc use <valid> preserves comments/nested keys; <invalid> fails without modifying
 oc use plans >/dev/null
@@ -800,12 +800,12 @@ assert ti.handle("End") and ti.handle("Ctrl-U") and ti.value == ""
 footer = [("Enter", "launch"), ("Tab", "preset"), ("e", "edit"), ("M", "models"), ("a", "auth"), ("s", "sessions"), ("?", "help")]
 w80 = FakeWin(24, 80)
 f80 = tui.Frame(w80, no_color=True)
-iw, ih = f80.chrome("oc 2.2.0 · frontier", "✓ Ready", 0, footer)
+iw, ih = f80.chrome("oc 3.0.0 · frontier", "✓ Ready", 0, footer)
 assert (iw, ih) == (76, 18) and "?" in w80.text() and "help" in w80.text()
 
 w60 = FakeWin(16, 60)
 f60 = tui.Frame(w60, no_color=True)
-iw60, ih60 = f60.chrome("oc 2.2.0 · frontier", "✓ Ready", 0, footer)
+iw60, ih60 = f60.chrome("oc 3.0.0 · frontier", "✓ Ready", 0, footer)
 assert (iw60, ih60) == (58, 12) and "?" in w60.text() and "help" in w60.text()
 
 w_tiny = FakeWin(12, 50, [10, ord("d"), ord("e"), ord("M"), ord("a"), ord("q")])
@@ -884,7 +884,7 @@ for rows_sz, cols_sz in ((14, 56), (24, 80)):
     ew = FakeWin(rows_sz, cols_sz, [ord("q")])
     ef = tui.Frame(ew, no_color=True)
     tui.edit_lineup(
-        ef, "oc 2.2.0", "frontier", "global", "slim.jsonc", roles_5, "variant", {},
+        ef, "oc 3.0.0", "frontier", "global", "slim.jsonc", roles_5, "variant", {},
         render_fn=lambda: (rows_5, False, "Same-family review: deepseek matches lead", ["openai"]),
         on_edit=lambda *_: False, validate_name=lambda *_: None, save_fn=lambda *_: None,
         can_delete=lambda: True, on_delete=lambda n: n, on_reload=lambda _: False,
@@ -1146,7 +1146,7 @@ for rows, cols in ((30, 100), (24, 80), (16, 60)):
                 buf += chunk
             except OSError:
                 break
-        if not sent_q and b"oc 2.2.0" in buf:
+        if not sent_q and b"oc 3.0.0" in buf:
             os.write(master, b"q")
             sent_q = True
         if p.poll() is not None:
@@ -1156,7 +1156,7 @@ for rows, cols in ((30, 100), (24, 80), (16, 60)):
         p.wait(timeout=2)
     os.close(master)
     assert p.returncode == 0, f"PTY {cols}x{rows} failed rc={p.returncode}"
-    assert b"oc 2.2.0" in buf and b"help" in buf, f"PTY {cols}x{rows} missing expected chrome: {buf[:400]!r}"
+    assert b"oc 3.0.0" in buf and b"help" in buf, f"PTY {cols}x{rows} missing expected chrome: {buf[:400]!r}"
 
 # Interactive PTY navigation walk-through: Tab -> h (prev preset, NOT Doctor!) -> c (Doctor) -> Esc -> ? -> Esc -> e -> Esc -> M -> Esc -> q
 master, slave = pty.openpty()

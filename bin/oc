@@ -16,7 +16,7 @@ from contextlib import suppress
 
 import core
 
-VERSION = "2.2.0"
+VERSION = "3.0.0"
 ROLES = ("orchestrator", "oracle", "fixer", "designer", "explorer")
 LOCAL_ONLY = {"service", "serve", "acp", "pair", "upgrade", "update", "uninstall"}
 ONE_LEVEL = {"run", "mini", "models", "stats", "reload", "api", "login"}

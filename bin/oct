@@ -22,7 +22,7 @@ except ImportError:
 
 import core
 
-VERSION = "1.1.0"
+VERSION = "3.0.0"
 ROLES = ("lead", "explorer", "analyst", "implementer", "reviewer")
 TEAM_ROLES = ROLES[1:]
 ROLE_META: dict[str, tuple[str, list[str]]] = {

@@ -86,7 +86,7 @@ ok "install.sh oct dry-run, idempotency, symlink warning, and starter config cop
 help_out="$(oct --help)"
 ! grep -q "sync" <<<"$help_out" || fail "oct --help should not list removed sync verb"
 grep -q "oct --go" <<<"$help_out" || fail "oct --help missing --go"
-[[ "$(oct --version)" == "oct 1.1.0" ]] || fail "oct --version mismatch: $(oct --version)"
+[[ "$(oct --version)" == "oct 3.0.0" ]] || fail "oct --version mismatch: $(oct --version)"
 out="$(oct presets)"
 grep -q '^\* frontier' <<<"$out" && grep -q 'plans' <<<"$out" && grep -q 'openrouter' <<<"$out" && grep -q 'api-max' <<<"$out" || fail "bad presets: $out"
 oct use plans >/dev/null
@@ -96,7 +96,7 @@ before="$(sha256sum "$OCT_CONFIG_DIR/presets.jsonc")"
 ! oct use nonexistent 2>/dev/null || fail "invalid preset succeeded"
 [[ "$before" == "$(sha256sum "$OCT_CONFIG_DIR/presets.jsonc")" ]] || fail "invalid preset mutated file"
 oct use frontier >/dev/null
-ok "oct --help, --version (1.1.0), presets, and comment-preserving oct use"
+ok "oct --help, --version (3.0.0), presets, and comment-preserving oct use"
 
 # 3. Safe non-eval secrets parsing + ENV_ALIASES (preserving caller precedence)
 cat > "$XDG_CONFIG_HOME/secrets/env" <<EOF
@@ -886,7 +886,7 @@ def run_pty(cols, rows, keys_seq):
                         break
                     if wait_for and wait_for in buf[start:]:
                         return
-        drain(b"oct 1.1.0", 3.0)
+        drain(b"oct 3.0.0", 3.0)
         for ch, expect in keys_seq:
             pos = len(buf)
             os.write(master, ch)
@@ -907,7 +907,7 @@ b80 = strip_ansi(run_pty(80, 24, [
     (b"?", b"Help"), (b"\x1b", None),
     (b"q", None),
 ]))
-for needle in (b"oct 1.1.0", b"Enter launch", b"Tab preset", b"e edit", b"M models", b"a auth", b"s sessions", b"? help", b"Edit frontier", b"^S", b"save", b"Help"):
+for needle in (b"oct 3.0.0", b"Enter launch", b"Tab preset", b"e edit", b"M models", b"a auth", b"s sessions", b"? help", b"Edit frontier", b"^S", b"save", b"Help"):
     assert needle in b80, f"missing {needle!r} in 80x24 screen:\n{b80!r}"
 
 # 100x30: exercise e (Edit), M (Custom Models + trailing '/' inline reject), a (Auth), s (Sessions), c (Doctor), q (Quit)
@@ -927,7 +927,7 @@ for needle in (b"Edit frontier", b"Custom Models", b"no leading/trailing /", b"A
 
 # 60x16: minimum supported size renders cleanly without crashing
 b60 = strip_ansi(run_pty(60, 16, [(b"q", None)]))
-assert b"oct 1.1.0" in b60, b60
+assert b"oct 3.0.0" in b60, b60
 
 # Corrupt custom.json: M -> a must NOT crash TUI and must surface error message cleanly!
 from pathlib import Path
