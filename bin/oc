@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""oc — ultra-minimal OpenCode v2 launcher, Launch Card TUI, and preset helper."""
+"""oc — OpenCode v2 launcher, Launch Card TUI, and interactive lineup editor."""
 from __future__ import annotations
 
-import codecs, json, locale, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time
-from collections.abc import Mapping
-from contextlib import suppress
+import sys
 from pathlib import Path
-from urllib.parse import quote
 
-try:
-    import curses
-except ImportError:
-    curses = None  # type: ignore[assignment]
+sys.dont_write_bytecode = True
+_LIB = Path(__file__).resolve().parent.parent / "lib"
+if str(_LIB) not in sys.path:
+    sys.path.insert(0, str(_LIB))
 
-VERSION = "2.1.0"
+import copy, json, os, re, shutil, signal, sqlite3, subprocess
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+
+import core
+
+VERSION = "2.2.0"
 ROLES = ("orchestrator", "oracle", "fixer", "designer", "explorer")
 LOCAL_ONLY = {"service", "serve", "acp", "pair", "upgrade", "update", "uninstall"}
 ONE_LEVEL = {"run", "mini", "models", "stats", "reload", "api", "login"}
@@ -21,115 +24,214 @@ TWO_LEVEL: dict[str, set[str] | None] = {
     "auth": None, "session": None, "machine": None,
     "debug": {"agents", "config"}, "plugin": {"list", "check", "update"}, "mcp": {"list", "auth", "logout"},
 }
-# Cross-harness env var bridges (Pi, OpenCode v2, standard SDKs); never overwrite explicit vars.
-ENV_ALIASES = (
-    ("META_API_KEY", "META_MODEL_API_KEY"), ("META_MODEL_API_KEY", "META_API_KEY"),
-    ("Z_AI_API_KEY", "ZAI_API_KEY"), ("Z_AI_API_KEY", "ZHIPU_API_KEY"), ("ZAI_API_KEY", "ZHIPU_API_KEY"),
-    ("KIMI_PLATFORM_API_KEY", "MOONSHOT_API_KEY"), ("HUGGINGFACE_API_KEY", "HF_TOKEN"), ("HF_TOKEN", "HUGGINGFACE_API_KEY"),
-    ("GOOGLE_API_KEY", "GEMINI_API_KEY"), ("GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"),
-    ("QWEN_TOKEN_PLAN_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY"), ("QWEN_TOKEN_PLAN_TEAM_API_KEY", "ALIBABA_TOKEN_PLAN_API_KEY"),
-    ("ALIBABA_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"),
+_ALIBABA_KEYS = (
+    "ALIBABA_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+    "ALIBABA_CODING_PLAN_API_KEY", "QWEN_CODING_PLAN_API_KEY", "ALIBABA_TEAM_CODING_PLAN_API_KEY",
 )
+_KIMI_KEYS = ("KIMI_API_KEY", "KIMI_PLATFORM_API_KEY", "MOONSHOT_API_KEY")
 PROVIDER_ENV: dict[str, tuple[str, ...]] = {
-    "openai": ("OPENAI_API_KEY",), "anthropic": ("ANTHROPIC_API_KEY",), "openrouter": ("OPENROUTER_API_KEY",),
-    "deepseek": ("DEEPSEEK_API_KEY",), "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"),
-    "alibaba-token-plan": ("ALIBABA_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_TEAM_API_KEY"),
+    "openai": ("OPENAI_API_KEY",), "anthropic": ("ANTHROPIC_API_KEY",),
+    "openrouter": ("OPENROUTER_API_KEY",), "deepseek": ("DEEPSEEK_API_KEY",),
+    "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"),
+    "alibaba-token-plan": _ALIBABA_KEYS, "qwen-token-plan": _ALIBABA_KEYS,
     "zai-coding-plan": ("Z_AI_API_KEY", "ZAI_API_KEY", "ZHIPU_API_KEY"),
-    "kimi-for-coding": ("KIMI_API_KEY", "KIMI_PLATFORM_API_KEY", "MOONSHOT_API_KEY"),
+    "kimi-for-coding": _KIMI_KEYS, "kimi-coding": _KIMI_KEYS,
+    "kimi-code-plan-global": _KIMI_KEYS, "kimi-code-plan-cn": _KIMI_KEYS,
     "meta": ("META_API_KEY", "META_MODEL_API_KEY"), "huggingface": ("HF_TOKEN", "HUGGINGFACE_API_KEY"),
     "xai": ("XAI_API_KEY",), "groq": ("GROQ_API_KEY",), "mistral": ("MISTRAL_API_KEY",),
 }
+OAUTH_ONLY_PROVIDERS = {"google-ai-plan", "codex"}
+PLAN_PROVIDERS = {
+    "alibaba-token-plan", "qwen-token-plan", "zai-coding-plan",
+    "kimi-for-coding", "kimi-coding", "kimi-code-plan-global", "kimi-code-plan-cn",
+}
+HIGH_COST_API_PROVIDERS = {"anthropic", "openrouter", "openai", "google", "xai", "mistral"}
 SKIP_FLAGS = {"--standalone", "--server", "-h", "--help", "-v", "--version", "--completions"}
-STATUS_BADGES = {"ready": "✓ Ready", "attention": "! Attention", "blocked": "✗ Blocked"}
-JSONC_CMT_RE = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*[\s\S]*?\*/')
-TRAILING_COMMA_RE = re.compile(r'("(?:\\.|[^"\\])*")|,(\s*[}\]])')
-TOK_RE = re.compile(r'(?P<str>"(?:\\.|[^"\\])*")|(?P<cmt>//[^\n]*|/\*[\s\S]*?\*/)|(?P<lit>(?:null|true|false)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<punc>[{}:,])')
-CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-_UTF8 = codecs.lookup(locale.getpreferredencoding(False) or "utf-8").name == "utf-8"
-_ASCII = str.maketrans({"✓": "ok", "✗": "x", "›": ">", "─": "-", "·": "-", "…": "~", "←": "<", "→": ">", "↑": "^", "↓": "v"})
+DEFAULT_VARIANTS = ("", "low", "medium", "high", "xhigh", "max")
+_MID_RE = re.compile(r"^[!-~]{1,120}$")
+_ENV_REF_RE = re.compile(r"^\{env:[A-Z_][A-Z0-9_]*\}$")
 
-
-def xdg_base(key: str, fallback: str) -> Path:
-    return Path(os.environ[key]).expanduser() if os.environ.get(key) else Path.home() / fallback
+parse_jsonc, load_secrets, apply_env_aliases = core.parse_jsonc, core.load_secrets, core.apply_env_aliases
+fmt_age, xdg_base, secrets_env_path = core.fmt_age, core.xdg_base, core.secrets_env_path
+save_preset_edit, rename_preset_file, delete_preset_file = (
+    core.save_preset_edit, core.rename_preset_file, core.delete_preset_file,
+)
+_eval_strata = core.eval_strata
 
 def cfg_dir() -> Path:
-    return Path(os.environ["OPENCODE_CONFIG_DIR"]).expanduser() if os.environ.get("OPENCODE_CONFIG_DIR") else xdg_base("XDG_CONFIG_HOME", ".config") / "opencode"
+    if os.environ.get("OPENCODE_CONFIG_DIR"):
+        return Path(os.environ["OPENCODE_CONFIG_DIR"]).expanduser()
+    return xdg_base("XDG_CONFIG_HOME", ".config") / "opencode"
 
 def data_dir() -> Path:
     return xdg_base("XDG_DATA_HOME", ".local/share") / "opencode"
 
-def secrets_env_path() -> Path:
-    return xdg_base("XDG_CONFIG_HOME", ".config") / "secrets" / "env"
-
-def parse_jsonc(text: str) -> dict:
-    return json.loads(TRAILING_COMMA_RE.sub(lambda m: m.group(1) or m.group(2), JSONC_CMT_RE.sub(lambda m: m.group(1) or ("\n" * m.group(0).count("\n")), text)))
+def _cfg_file(cdir: Path, stem: str) -> Path:
+    p = cdir / f"{stem}.jsonc"
+    return p if p.exists() or not (cdir / f"{stem}.json").exists() else cdir / f"{stem}.json"
 
 def slim_path(cdir: Path) -> Path:
-    p = cdir / "oh-my-opencode-slim.jsonc"
-    return p if p.exists() or not (cdir / "oh-my-opencode-slim.json").exists() else cdir / "oh-my-opencode-slim.json"
+    return _cfg_file(cdir, "oh-my-opencode-slim")
+
+def opencode_cfg_path(cdir: Path) -> Path:
+    return _cfg_file(cdir, "opencode")
 
 def find_project_slim(cwd: Path) -> Path | None:
-    home, cur = Path.home().resolve(), cwd.resolve()
-    for folder in (cur, *cur.parents):
-        if folder != home:
-            for name in ("oh-my-opencode-slim.jsonc", "oh-my-opencode-slim.json"):
-                if (cand := folder / ".opencode" / name).is_file():
-                    return cand
-    return None
-
-def replace_top_level_preset(text: str, new_preset: str) -> str:
-    toks, depth, first_brace = [m for m in TOK_RE.finditer(text) if not m.group("cmt")], 0, -1
-    for i, tok in enumerate(toks):
-        s = tok.group(0)
-        if s == "{":
-            first_brace = tok.start() if first_brace < 0 else first_brace; depth += 1
-        elif s == "}":
-            depth -= 1
-        elif depth == 1 and tok.group("str") and json.loads(s) == "preset":
-            if i + 2 < len(toks) and toks[i + 1].group(0) == ":" and (toks[i + 2].group("str") or toks[i + 2].group("lit")):
-                return text[:toks[i + 2].start()] + json.dumps(new_preset) + text[toks[i + 2].end():]
-    if first_brace < 0:
-        raise ValueError("Invalid JSONC object")
-    return text[:first_brace + 1] + f'\n  "preset": {json.dumps(new_preset)},' + text[first_brace + 1:]
+    return core.find_project_file(cwd, ".opencode", ("oh-my-opencode-slim.jsonc", "oh-my-opencode-slim.json"))
 
 def set_default_preset(cdir: Path, name: str) -> tuple[bool, str]:
-    if not (path := slim_path(cdir)).exists():
-        return False, f"config not found: {path}"
-    raw = path.read_text(encoding="utf-8")
-    presets = data.get("presets") if isinstance(data := parse_jsonc(raw), dict) else None
-    if not isinstance(presets, dict) or name not in presets:
-        return False, f"unknown preset '{name}' (available: {', '.join(presets) if isinstance(presets, dict) and presets else 'none'})"
-    updated = replace_top_level_preset(raw, name)
-    if parse_jsonc(updated).get("preset") != name:
-        return False, "failed verifying updated preset"
-    target = path.resolve(strict=True)
-    mode, tmp_path = target.stat().st_mode & 0o777, None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix=".slim-", dir=target.parent, delete=False) as fh:
-            tmp_path = fh.name; fh.write(updated)
-        os.chmod(tmp_path, mode); os.replace(tmp_path, target)
-    except Exception:
-        tmp_path and os.path.exists(tmp_path) and os.unlink(tmp_path); raise
-    return True, name
+    return core.set_default_preset(slim_path(cdir), name)
 
-def parse_model_spec(entry: object) -> tuple[str, str, str, int]:
+def validate_auth_ref(raw: str) -> str | None:
+    val = raw.strip()
+    if not val or val.lower() == "none" or _ENV_REF_RE.fullmatch(val):
+        return None
+    if val.startswith("{file:") and val.endswith("}") and len(val) > 7:
+        if not any(c.isspace() or ord(c) < 32 for c in val[6:-1]):
+            return None
+    return "Use {env:VAR}, {file:...}, or none (no literal keys)"
+
+def save_custom_model(
+    oc_cfg: Path, pid: str, mid: str, *, name: str = "", base_url: str = "",
+    auth: str = "none", context: int = 131072, output: int = 32768, vision: bool = False, reasoning: bool = True,
+) -> None:
+    if not core.PID_RE.fullmatch(pid):
+        raise ValueError("Provider ID must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+    if not _MID_RE.fullmatch(mid):
+        raise ValueError("Model ID must be 1..120 printable non-whitespace ASCII chars")
+    if (err := validate_auth_ref(auth)) is not None:
+        raise ValueError(err)
+    if context <= 0 or output <= 0:
+        raise ValueError("Context and output limits must be positive integers")
+    raw = oc_cfg.read_text(encoding="utf-8") if oc_cfg.exists() else "{\n}\n"
+    if not isinstance(data := parse_jsonc(raw), dict):
+        raise ValueError(f"{oc_cfg.name}: root must be an object")
+    provs = data.get("providers") if isinstance(data.get("providers"), dict) else {}
+    ex_p = provs.get(pid) if isinstance(provs.get(pid), dict) else None
+    if ex_p is None and not base_url:
+        raise ValueError("Base URL is required for a new provider")
+    if base_url:
+        ok_u, err_u = core.validate_endpoint_url(base_url)
+        if not ok_u:
+            raise ValueError(err_u)
+    ex_m = ex_p.get("models") if ex_p and isinstance(ex_p.get("models"), dict) else {}
+    mobj = copy.deepcopy(ex_m[mid]) if isinstance(ex_m.get(mid), dict) else {}
+    mobj["modelID"], mobj["name"] = str(mobj.get("modelID") or mid), name.strip() or str(mobj.get("name") or mid)
+    old_lim = mobj.get("limit") if isinstance(mobj.get("limit"), dict) else {}
+    mobj["limit"] = {**old_lim, "context": context, "output": output}
+    old_caps = mobj.get("capabilities") if isinstance(mobj.get("capabilities"), dict) else {}
+    caps = {**old_caps, "reasoning": {"supported": bool(reasoning)},
+            "input": ["text", "image"] if vision else ["text"]}
+    caps.setdefault("tools", True)
+    caps.setdefault("output", ["text"])
+    mobj["capabilities"], ac = caps, auth.strip()
+    if ex_p is not None:
+        upd = core.splice_jsonc_path(raw, ("providers", pid, "models", mid), mobj)
+        cs = ex_p.get("settings") if isinstance(ex_p.get("settings"), dict) else {}
+        if base_url and base_url != cs.get("baseURL"):
+            upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "baseURL"), base_url)
+        if ac and ac.lower() != "none" and ac != cs.get("apiKey"):
+            upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "apiKey"), ac)
+        elif ac.lower() == "none" and isinstance(cs.get("apiKey"), str) and cs["apiKey"].startswith(("{env:", "{file:")):
+            upd = core.splice_jsonc_path(upd, ("providers", pid, "settings", "apiKey"), delete=True)
+    else:
+        settings: dict[str, object] = {"baseURL": base_url}
+        if ac and ac.lower() != "none":
+            settings["apiKey"] = ac
+        pobj = {"name": pid, "package": "aisdk:@ai-sdk/openai-compatible", "settings": settings, "models": {mid: mobj}}
+        upd = core.splice_jsonc_path(raw, ("providers", pid), pobj)
+    core.atomic_write(oc_cfg, upd, follow_symlink=True)
+
+def delete_custom_model(oc_cfg: Path, pid: str, mid: str) -> None:
+    if not oc_cfg.exists():
+        raise ValueError(f"config not found: {oc_cfg}")
+    upd = core.splice_jsonc_path(oc_cfg.read_text(encoding="utf-8"), ("providers", pid, "models", mid), delete=True)
+    core.atomic_write(oc_cfg, upd, follow_symlink=True)
+
+def find_model_references(cdir: Path, cwd: Path, model_ref: str) -> list[str]:
+    refs: list[str] = []
+    for path in (slim_path(cdir), find_project_slim(cwd)):
+        if path and path.is_file():
+            presets = core.read_jsonc_obj(path)[0].get("presets") or {}
+            for pname, pcfg in presets.items() if isinstance(presets, dict) else ():
+                agents = pcfg.get("agents", pcfg) if isinstance(pcfg, dict) else {}
+                for role, ent in agents.items() if isinstance(agents, dict) else ():
+                    if any(full == model_ref for _, _, _, full in parse_candidates(ent)):
+                        refs.append(f"{pname}.{role}")
+    return refs
+
+def parse_candidates(entry: object) -> list[tuple[str, str, str, str]]:
     if not isinstance(entry, dict):
-        return "-", "-", "", 0
-    model, variant, fb = entry.get("model"), entry.get("variant"), 0
-    if isinstance(model, list) and model:
-        first, fb = model[0], max(0, len(model) - 1)
-        model, variant = (first.get("id", "-"), first.get("variant") or variant) if isinstance(first, dict) else (str(first), variant)
-    if not isinstance(model, str) or not model:
-        return "-", "-", "", 0
-    prov, sep, name = model.partition("/")
-    return (prov, name, str(variant or ""), fb) if sep else ("-", model, str(variant or ""), fb)
+        return []
+    raw_m, dv, out = entry.get("model"), str(entry.get("variant") or ""), []
+    for item in (raw_m if isinstance(raw_m, list) else ([raw_m] if raw_m else [])):
+        if isinstance(item, dict):
+            mid, var = str(item.get("id") or "").strip(), str(item.get("variant") or dv)
+        elif isinstance(item, str):
+            mid, var = item.strip(), dv
+        else:
+            continue
+        if mid:
+            prov, sep, name = mid.partition("/")
+            out.append((prov, name, var, mid) if sep else ("-", mid, var, mid))
+    return out
 
-def fmt_model(entry: object) -> str:
-    prov, model, variant, fb = parse_model_spec(entry)
-    if model == "-":
-        return "-"
-    full, extra = (f"{prov}/{model}" if prov != "-" else model), (f" (+{fb})" if fb else "")
-    return f"{full}#{variant}{extra}" if variant else f"{full}{extra}"
+def _set_role_primary(entry: Mapping[str, object] | None, model_id: str, variant: str) -> dict:
+    ent = dict(entry) if isinstance(entry, Mapping) else {}
+    om = ent.get("model")
+    if isinstance(om, list) and len(om) > 1:
+        rest = [x for x in om[1:] if (x.get("id") if isinstance(x, dict) else x) != model_id]
+        if any(isinstance(x, dict) for x in om):
+            head: object = {"id": model_id, **({"variant": variant} if variant else {})}
+            ent["model"] = [head, *rest]
+            ent.pop("variant", None)
+            return ent
+        ent["model"] = [model_id, *rest]
+    else:
+        ent["model"] = model_id
+    if variant:
+        ent["variant"] = variant
+    else:
+        ent.pop("variant", None)
+    return ent
+
+def _cycle_role_variant(entry: Mapping[str, object] | None, active_idx: int, opts: Sequence[str], step: int) -> dict:
+    ent = dict(entry) if isinstance(entry, Mapping) else {}
+    om, dv = ent.get("model"), str(ent.get("variant") or "")
+    if isinstance(om, list) and om:
+        chain = list(om)
+        ti = max(0, min(active_idx, len(chain) - 1))
+        cur, is_obj = chain[ti], isinstance(chain[ti], dict)
+        cv = str((cur.get("variant") if is_obj else None) or dv)
+        nxt = opts[((opts.index(cv) if cv in opts else 0) + step) % len(opts)]
+        if is_obj or any(isinstance(x, dict) for x in chain) or (len(chain) > 1 and ti > 0):
+            chain[ti] = {**(dict(cur) if is_obj else {"id": str(cur)}), **({"variant": nxt} if nxt else {})}
+            if not nxt:
+                chain[ti].pop("variant", None)
+            if not nxt and dv:
+                chain = [
+                    x if j == ti else ({**x, "variant": dv} if isinstance(x, dict) and not x.get("variant") else ({"id": x, "variant": dv} if isinstance(x, str) else x))
+                    for j, x in enumerate(chain)
+                ]
+                ent.pop("variant", None)
+            elif all(isinstance(x, dict) for x in chain):
+                ent.pop("variant", None)
+            ent["model"] = chain
+            return ent
+    else:
+        nxt = opts[((opts.index(dv) if dv in opts else 0) + step) % len(opts)]
+    if nxt:
+        ent["variant"] = nxt
+    else:
+        ent.pop("variant", None)
+    return ent
+
+def _append_fallback(chain: list, model_id: str, variant: str) -> object | None:
+    if not model_id or model_id in [x.get("id") if isinstance(x, dict) else x for x in chain]:
+        return None
+    if variant or any(isinstance(x, dict) for x in chain):
+        return {"id": model_id, **({"variant": variant} if variant else {})}
+    return model_id
 
 def fmt_council(council: object) -> str:
     if not isinstance(council, dict) or not isinstance(presets := council.get("presets"), dict) or not presets:
@@ -140,61 +242,92 @@ def fmt_council(council: object) -> str:
         return ""
     parts = []
     for seat, cfg in seats.items():
-        if (model := parse_model_spec(cfg)[1]) != "-":
-            tail = model.rsplit("/", 1)[-1]
-            short = tail[len(seat) + 1:] if tail.startswith(f"{seat}-") and tail[len(seat) + 1:len(seat) + 2].isalpha() else tail
-            parts.append(f"{seat} ({short})")
+        if cands := parse_candidates(cfg):
+            tail = cands[0][1].rsplit("/", 1)[-1]
+            has_pre = tail.startswith(f"{seat}-") and tail[len(seat) + 1 : len(seat) + 2].isalpha()
+            parts.append(f"{seat} ({tail[len(seat) + 1:] if has_pre else tail})")
     return " · ".join(parts)
 
-def _open_ro_sqlite(db_path: Path) -> sqlite3.Connection | None:
-    try:
-        return sqlite3.connect(f"file:{quote(str(db_path))}?mode=ro", uri=True, timeout=1.0) if db_path.is_file() else None
-    except sqlite3.Error:
-        return None
+def _classify_provider(pid: str, oauth_ids: set[str], custom_urls: Mapping[str, str]) -> str:
+    if pid in oauth_ids or pid in OAUTH_ONLY_PROVIDERS:
+        return "sub"
+    if pid in PLAN_PROVIDERS:
+        return "plan"
+    if (url := custom_urls.get(pid)) and core.is_local_url(url):
+        return "local"
+    return "api$" if pid in HIGH_COST_API_PROVIDERS else "api"
 
-def detect_ready_providers(env: Mapping[str, str], cdir: Path, ddir: Path) -> set[str]:
+def detect_provider_info(env: Mapping[str, str], cdir: Path, ddir: Path) -> tuple[dict[str, str], dict[str, str]]:
     ready = {pid for pid, keys in PROVIDER_ENV.items() if any(env.get(k) for k in keys)}
-    if (oc_cfg := cdir / "opencode.jsonc").is_file():
+    oauth_ids, custom_urls = set(), {}
+    if (oc_cfg := opencode_cfg_path(cdir)).is_file():
         with suppress(Exception):
-            for pid, pcfg in (parse_jsonc(oc_cfg.read_text(encoding="utf-8")).get("providers") or {}).items():
-                ak = pcfg.get("settings", {}).get("apiKey") if isinstance(pcfg, dict) and isinstance(pcfg.get("settings"), dict) else None
+            provs = parse_jsonc(oc_cfg.read_text(encoding="utf-8")).get("providers") or {}
+            for pid, pcfg in provs.items() if isinstance(provs, dict) else ():
+                if not isinstance(pid, str) or not pid or not isinstance(pcfg, dict):
+                    continue
+                s = pcfg.get("settings") if isinstance(pcfg.get("settings"), dict) else {}
+                ak = s.get("apiKey")
                 if isinstance(ak, str) and ak.startswith("{file:") and ak.endswith("}"):
-                    Path(ak[6:-1]).expanduser().is_file() and ready.add(pid)
+                    ok = Path(ak[6:-1]).expanduser().is_file()
                 elif isinstance(ak, str) and ak.startswith("{env:") and ak.endswith("}"):
-                    env.get(ak[5:-1]) and ready.add(pid)
+                    ok = bool(env.get(ak[5:-1]))
                 else:
+                    ok = bool(ak.strip() if isinstance(ak, str) else ak) or bool(s.get("baseURL") or s.get("baseUrl"))
+                if ok:
                     ready.add(pid)
+                    if isinstance(burl := s.get("baseURL") or s.get("baseUrl"), str) and burl:
+                        custom_urls[pid] = burl
     from_db = False
-    if (conn := _open_ro_sqlite(ddir / "opencode.db")) is not None:
-        with suppress(sqlite3.Error):
-            ready.update(r[0] for r in conn.execute("SELECT DISTINCT integration_id FROM credential WHERE integration_id IS NOT NULL") if isinstance(r[0], str) and r[0])
-            from_db = True
-        conn.close()
+    if (conn := core.open_ro_sqlite(ddir / "opencode.db")) is not None:
+        try:
+            try:
+                for pid, lbl in conn.execute("SELECT integration_id, label FROM credential WHERE integration_id IS NOT NULL"):
+                    if isinstance(pid, str) and pid:
+                        ready.add(pid)
+                        if isinstance(lbl, str) and "oauth" in lbl.lower():
+                            oauth_ids.add(pid)
+                from_db = True
+            except sqlite3.Error:
+                with suppress(sqlite3.Error):
+                    q2 = "SELECT DISTINCT integration_id FROM credential WHERE integration_id IS NOT NULL"
+                    ready.update(pid for (pid,) in conn.execute(q2) if isinstance(pid, str) and pid)
+                    from_db = True
+        finally:
+            conn.close()
     if not from_db and (ddir / "auth.json").is_file():
         with suppress(Exception):
-            isinstance(auth := json.loads((ddir / "auth.json").read_text(encoding="utf-8")), dict) and ready.update(k for k in auth if isinstance(k, str))
-    return ready
+            for pid, ent in (json.loads((ddir / "auth.json").read_text(encoding="utf-8")) or {}).items():
+                if isinstance(pid, str) and pid:
+                    ready.add(pid)
+                    if isinstance(ent, dict) and str(ent.get("type") or "").lower() == "oauth":
+                        oauth_ids.add(pid)
+    return {pid: _classify_provider(pid, oauth_ids, custom_urls) for pid in ready}, custom_urls
 
-def fmt_age(ts: float | int | None, now: float | None = None) -> str:
-    if not ts or ts <= 0:
-        return "-"
-    sec = ts / 1000.0 if ts > 1e11 else float(ts)
-    d = max(0, int((time.time() if now is None else now) - sec))
-    return "just now" if d < 60 else (f"{d // 60}m" if d < 3600 else (f"{d // 3600}h" if d < 86400 else (f"{d // 86400}d" if d < 86400 * 30 else time.strftime("%Y-%m-%d", time.localtime(sec)))))
+def detect_provider_auth(env: Mapping[str, str], cdir: Path, ddir: Path) -> dict[str, str]:
+    return detect_provider_info(env, cdir, ddir)[0]
+
+def detect_ready_providers(env: Mapping[str, str], cdir: Path, ddir: Path) -> set[str]:
+    return set(detect_provider_auth(env, cdir, ddir))
 
 def list_sessions(db_path: Path, cwd: Path, limit: int = 20, now: float | None = None) -> list[dict]:
-    if (conn := _open_ro_sqlite(db_path)) is None:
+    if (conn := core.open_ro_sqlite(db_path)) is None:
         return []
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session_v2','session')")}
         if not (table := "session_v2" if "session_v2" in tables else ("session" if "session" in tables else "")):
             return []
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
-        where = (["parent_id IS NULL"] if "parent_id" in cols else ["1=1"]) + (["time_archived IS NULL"] if "time_archived" in cols else [])
+        where = (["parent_id IS NULL"] if "parent_id" in cols else ["1=1"]) + (
+            ["time_archived IS NULL"] if "time_archived" in cols else []
+        )
         cwd_raw, cwd_res = str(cwd), str(cwd.resolve())
-        ts = "COALESCE(time_updated, time_created, 0)" if {"time_updated", "time_created"} <= cols else ("time_updated" if "time_updated" in cols else "0")
+        ts = "COALESCE(time_updated, time_created, 0)" if {"time_updated", "time_created"} <= cols else (
+            "time_updated" if "time_updated" in cols else "0"
+        )
         d_col, t_col = ("directory" if "directory" in cols else "''"), ("title" if "title" in cols else "''")
-        sql = f"SELECT id, {t_col}, {d_col}, {ts} FROM {table} WHERE {' AND '.join(where)} ORDER BY ({d_col} IN (?, ?)) DESC, {ts} DESC LIMIT ?"
+        sql = (f"SELECT id, {t_col}, {d_col}, {ts} FROM {table} WHERE {' AND '.join(where)} "
+               f"ORDER BY ({d_col} IN (?, ?)) DESC, {ts} DESC LIMIT ?")
         return [{"id": str(sid), "title": str(t or "").strip() or str(sid)[:12], "directory": (ds := str(d or "")),
                  "updated": u, "age": fmt_age(u, now), "in_cwd": ds in (cwd_raw, cwd_res)}
                 for sid, t, d, u in conn.execute(sql, (cwd_raw, cwd_res, limit))]
@@ -203,91 +336,174 @@ def list_sessions(db_path: Path, cwd: Path, limit: int = 20, now: float | None =
     finally:
         conn.close()
 
-def _read_jsonc_obj(path: Path) -> tuple[dict, str | None]:
-    try:
-        return (d if isinstance(d := parse_jsonc(path.read_text(encoding="utf-8")), dict) else {}), None
-    except Exception as exc:
-        return {}, f"{path.name}: {exc}"
-
 def _perm_and_legacy_checks(cdir: Path, ddir: Path, sec_env: Path) -> list[tuple[str, str]]:
-    out = [("warn", f"legacy {cdir / f} coexists with .jsonc (OpenCode loads both)") for f in ("opencode.json", "oh-my-opencode-slim.json") if (cdir / f).exists()]
-    return out + [("ok" if (p & 0o077) == 0 else "warn", f"{s} mode {p:04o}") for s in (sec_env, ddir / "opencode.db", ddir / "auth.json") if s.exists() and (p := s.stat().st_mode & 0o777) >= 0]
+    out = [("warn", f"legacy {cdir / f} coexists with .jsonc (OpenCode loads both)")
+           for f in ("opencode.json", "oh-my-opencode-slim.json") if (cdir / f).exists()]
+    for s in (sec_env, ddir / "opencode.db", ddir / "auth.json"):
+        if s.exists():
+            p = s.stat().st_mode & 0o777
+            out.append(("ok" if (p & 0o077) == 0 else "warn", f"{s} mode {p:04o}"))
+    return out
 
-def build_card_data(cdir: Path, cwd: Path, env: Mapping[str, str], ddir: Path, preset: str | None = None, solo: bool = False, sec_env: Path | None = None) -> dict:
-    blockers = [] if shutil.which("opencode") else ["opencode binary not found on PATH"]
+def resolve_role(role: str, entry: object, auth_map: Mapping[str, str]) -> dict:
+    cands = parse_candidates(entry)
+    if not cands:
+        return {"role": role, "provider": "-", "auth": "", "model": "-", "full_id": "-",
+                "variant": "default", "family": "-", "fallbacks": 0, "fallback_index": 0, "ready": True}
+    idx, ok = next(((i, True) for i, (p, *_) in enumerate(cands) if p == "-" or p in auth_map), (0, False))
+    prov, model, var, full = cands[idx]
+    return {"role": role, "provider": prov, "auth": auth_map.get(prov, "") if prov != "-" else "",
+            "model": model, "full_id": full, "variant": var or "default", "family": core.model_family(full),
+            "fallbacks": max(0, len(cands) - 1), "fallback_index": idx, "ready": ok}
+
+def check_cross_family(lead: dict, team: list[dict]) -> tuple[bool, str]:
+    return core.check_cross_family(lead, team, reviewer_role="oracle", impl_role="fixer")
+
+def build_card_data(
+    cdir: Path, cwd: Path, env: Mapping[str, str], ddir: Path, preset: str | None = None,
+    solo: bool = False, sec_env: Path | None = None, *, probe_local: bool = False,
+) -> dict:
     g_path, p_path = slim_path(cdir), find_project_slim(cwd)
-    g_data, g_err = _read_jsonc_obj(g_path) if g_path.exists() else ({}, None if solo else f"config not found: {g_path}")
-    p_data, p_err = _read_jsonc_obj(p_path) if p_path is not None else ({}, None)
-    g_err and blockers.append(g_err)
-    notes = [p_err] if p_err else []
-    presets = {k: v for src in (g_data.get("presets"), p_data.get("presets")) if isinstance(src, dict) for k, v in src.items() if isinstance(v, dict)}
-    names = list(presets)
-    g_default = g_data.get("preset") if isinstance(g_data.get("preset"), str) else ""
-    p_preset = p_data.get("preset") if isinstance(p_data.get("preset"), str) else None
-    eff = p_preset or g_default
-    selected = preset if preset in presets else (eff if eff in presets else (names[0] if names else ""))
-    if not solo and not selected:
-        blockers.append("No presets configured in oh-my-opencode-slim.jsonc")
-    ready, unverified = detect_ready_providers(env, cdir, ddir), []
-    agents = (cfg.get("agents", cfg) if isinstance(cfg := presets.get(selected, {}), dict) else {})
-
-    def role_info(role: str) -> dict:
-        prov, model, variant, fb = parse_model_spec(agents.get(role) if isinstance(agents, dict) else None)
-        ok = prov == "-" or prov in ready
-        not ok and prov not in unverified and unverified.append(prov)
-        return {"role": role, "provider": prov, "model": model, "variant": variant or "default", "fallbacks": fb, "ready": ok}
-
-    lead, team = (None, []) if solo else (role_info("orchestrator"), [role_info(r) for r in ROLES[1:]])
-    council = "" if solo else fmt_council(p_data.get("council") or g_data.get("council"))
-    notes.extend(msg for lvl, msg in _perm_and_legacy_checks(cdir, ddir, sec_env or secrets_env_path()) if lvl == "warn")
-    not solo and unverified and notes.append(f"Unverified providers: {', '.join(unverified)} (run oc auth login)")
-    return {"solo": solo, "preset": selected, "presets": names, "global_default": g_default, "project_slim": p_path,
-            "project_preset": p_preset, "lead": lead, "team": team, "council": council, "cwd": cwd,
-            "status": "blocked" if blockers else ("attention" if notes else "ready"), "blockers": blockers, "notes": notes}
+    mp = core.load_merged_presets(g_path, p_path, preset=preset, solo=solo, missing_label="config")
+    blockers = ([] if shutil.which("opencode") else ["opencode binary not found on PATH"]) + mp["blockers"]
+    notes, presets, selected = list(mp["notes"]), mp["presets"], mp["selected"]
+    auth_map, custom_urls = detect_provider_info(env, cdir, ddir)
+    cfg = presets.get(selected, {})
+    ag = cfg.get("agents", cfg) if isinstance(cfg, dict) else {}
+    ag = ag if isinstance(ag, dict) else {}
+    lead = None if solo else resolve_role("orchestrator", ag.get("orchestrator"), auth_map)
+    team = [] if solo else [resolve_role(r, ag.get(r), auth_map) for r in ROLES[1:]]
+    roles_all = [r for r in (lead, *team) if r]
+    unverified = [] if solo else list(dict.fromkeys(
+        r["provider"] for r in roles_all if not r["ready"] and r["provider"] not in ("-", "")
+    ))
+    cross_ok, review_note = (True, "") if solo else check_cross_family(lead or {}, team)
+    strata_lines, s_notes = _eval_strata(roles_all, custom_urls) if probe_local and not solo else ([], [])
+    notes.extend(s_notes)
+    if not solo and not cross_ok and review_note:
+        notes.append(review_note)
+    notes.extend(m for lvl, m in _perm_and_legacy_checks(cdir, ddir, sec_env or secrets_env_path()) if lvl == "warn")
+    if unverified:
+        notes.append(f"Unverified providers: {', '.join(unverified)} (press a or run oc auth login)")
+    paid = not solo and any(r.get("auth") == "api$" for r in roles_all)
+    notices = ["Note: uses pay-per-token API (api$)"] if paid else []
+    if auth_map.get("openai") == "sub" and str(env.get("OPENAI_API_KEY") or "").strip():
+        notices.append("Note: OPENAI_API_KEY also set alongside openai OAuth")
+    return {
+        "solo": solo, "preset": selected, "presets": mp["names"], "global_default": mp["global_default"],
+        "project_slim": p_path, "project_preset": mp["project_preset"], "lead": lead, "team": team,
+        "council": "" if solo else fmt_council(mp["p_data"].get("council") or mp["g_data"].get("council")),
+        "cross_family": cross_ok, "review_note": review_note, "strata": strata_lines, "cwd": cwd,
+        "status": "blocked" if blockers else ("attention" if notes else "ready"),
+        "blockers": blockers, "notes": notes, "notices": notices,
+    }
 
 def render_lineup_lines(card: dict) -> list[str]:
     folder = str(card["cwd"]) + (" (project preset)" if card["project_slim"] else "")
     if card["solo"]:
-        lines = ["Mode     Solo (native OpenCode, Slim off)", "Lead     Native OpenCode (default agent: build)", "", f"Folder   {folder}"]
+        lines = ["Mode     Solo (native OpenCode, Slim off)",
+                 "Lead     Native OpenCode (default agent: build)", "", f"Folder   {folder}"]
     else:
         lead = card["lead"] or {}
         fb = f" (+{lead['fallbacks']})" if lead.get("fallbacks") else ""
-        mark = f" · {'✓' if lead.get('ready') else '!'}" if lead.get("provider", "-") != "-" else ""
-        lines = ["Mode     Team (oh-my-opencode-slim)", f"Lead     {lead.get('model', '-')} · {lead.get('variant', 'default')} · {lead.get('provider', '-')}{fb}{mark}", ""]
+        mark = f" · {core.role_mark(lead)}" if lead.get("provider", "-") != "-" else ""
+        lead_s = f"{lead.get('model', '-')} · {lead.get('variant', 'default')} · {core.fmt_provider(lead)}{fb}{mark}"
+        lines = ["Mode     Team (oh-my-opencode-slim)", f"Lead     {lead_s}", ""]
         rows = [(r["role"], r["model"] + (f" (+{r['fallbacks']})" if r["fallbacks"] else ""), r["variant"],
-                 f"{r['provider']} {'✓' if r['ready'] else '!'}" if r["provider"] != "-" else "-") for r in card["team"]]
-        hdr = ("ROLE", "MODEL", "VARIANT", "PROVIDER")
-        w = [max(len(hdr[i]), *(len(row[i]) for row in rows)) for i in range(3)]
-        lines.append(f"{hdr[0].ljust(w[0])}  {hdr[1].ljust(w[1])}  {hdr[2].ljust(w[2])}  {hdr[3]}")
-        lines.extend(f"{r[0].ljust(w[0])}  {r[1].ljust(w[1])}  {r[2].ljust(w[2])}  {r[3]}" for r in rows)
-        lines.extend(["", *([f"Council  {card['council']}"] if card["council"] else []), f"Folder   {folder}"])
-    if card["blockers"] or card["notes"]:
-        lines.extend(["", *(f"✗ {b}" for b in card["blockers"]), *(f"! {n}" for n in card["notes"])])
-    return lines
+                 f"{core.fmt_provider(r)} {core.role_mark(r)}" if r["provider"] != "-" else "-") for r in card["team"]]
+        lines.extend(core.fmt_table([("ROLE", "MODEL", "VARIANT", "PROVIDER"), *rows]))
+        lines.append("")
+        if card["council"]:
+            lines.append(f"Council  {card['council']}")
+        if card.get("review_note"):
+            lines.append(f"Review   {'✓ ' if card['cross_family'] else '! '}{card['review_note']}")
+        lines.extend(f"Strata   {sl}" for sl in card.get("strata", ()))
+        lines.append(f"Folder   {folder}")
+    tail = [*(f"✗ {b}" for b in card["blockers"]), *(f"! {n}" for n in card["notes"]), *card.get("notices", ())]
+    return [*lines, "", *tail] if tail else lines
 
+def discover_models(cdir: Path, env: Mapping[str, str], ddir: Path) -> list[dict]:
+    auth_map, cat = detect_provider_info(env, cdir, ddir)[0], {}
+    if (oc_bin := shutil.which("opencode")) is not None:
+        with suppress(Exception):
+            p = subprocess.run([oc_bin, "models", "--standalone"], capture_output=True, text=True,
+                               timeout=15, env={**env, "OPENCODE_CONFIG_PROJECT_DISABLE": "1"})
+            if p.returncode == 0:
+                for ln in p.stdout.splitlines():
+                    if "/" in (m := ln.strip()) and not m.startswith("#"):
+                        cat[m] = {"id": m}
+    if (oc_cfg := opencode_cfg_path(cdir)).is_file():
+        provs = core.read_jsonc_obj(oc_cfg)[0].get("providers") or {}
+        for pid, pcfg in provs.items() if isinstance(provs, dict) else ():
+            models = pcfg.get("models") if isinstance(pcfg, dict) and isinstance(pcfg.get("models"), dict) else {}
+            for mid, mcfg in models.items():
+                if isinstance(mcfg, dict):
+                    ctx = int((mcfg.get("limit") or {}).get("context") or 0) if isinstance(mcfg.get("limit"), dict) else 0
+                    raw_v = mcfg.get("variants") if isinstance(mcfg.get("variants"), list) else []
+                    vl = [str(v["id"]) for v in raw_v if isinstance(v, dict) and v.get("id")]
+                    det = " · ".join(x for x in (f"{ctx // 1000}k" if ctx >= 1000 else "", str(mcfg.get("name") or "")) if x)
+                    cat[f"{pid}/{mid}"] = {"id": f"{pid}/{mid}", "detail": det,
+                                           "variants": ("", *vl) if vl else DEFAULT_VARIANTS}
+    if (sp := slim_path(cdir)).is_file():
+        presets = core.read_jsonc_obj(sp)[0].get("presets") or {}
+        for pcfg in presets.values() if isinstance(presets, dict) else ():
+            agents = pcfg.get("agents", pcfg) if isinstance(pcfg, dict) else {}
+            for ent in agents.values() if isinstance(agents, dict) else ():
+                for _, _, _, full in parse_candidates(ent):
+                    cat.setdefault(full, {"id": full})
+    items = [
+        {"id": mid, "provider": (prov := mid.partition("/")[0]), "badge": auth_map.get(prov, ""),
+         "ready": prov in auth_map, "detail": ent.get("detail", ""), "variants": ent.get("variants", DEFAULT_VARIANTS)}
+        for mid, ent in sorted(cat.items())
+    ]
+    items.sort(key=lambda x: (0 if x["ready"] else 1, x["id"]))
+    return items
 
 def cmd_presets() -> int:
-    if not (path := slim_path(cfg_dir())).exists():
+    cdir = cfg_dir()
+    if not (path := slim_path(cdir)).exists():
         return print(f"error: config not found: {path}", file=sys.stderr) or 1
-    data = parse_jsonc(path.read_text(encoding="utf-8"))
+    data, err = core.read_jsonc_obj(path)
+    if err:
+        return print(f"error: {err}", file=sys.stderr) or 1
     active, presets = data.get("preset", ""), data.get("presets", {})
     if not isinstance(presets, dict) or not presets:
         return print("No presets configured.", file=sys.stderr) or 1
-    rows = [("PRESET", *(r.upper() for r in ROLES))]
+    env = dict(os.environ)
+    load_secrets(secrets_env_path(), env)
+    apply_env_aliases(env)
+    auth_map = detect_provider_auth(env, cdir, data_dir())
+    rows = [("PRESET", *(r.upper() for r in ROLES), "REVIEW")]
+
+    def _fmt_resolved(rinfo: Mapping[str, object]) -> str:
+        if rinfo["model"] == "-":
+            return "-"
+        var = "" if rinfo["variant"] in ("", "default") else f"#{rinfo['variant']}"
+        tag = f" ({rinfo['auth']})" if rinfo.get("auth") else ""
+        mark = "" if rinfo["ready"] else " !"
+        fb = f" (+{rinfo['fallbacks']})" if rinfo["fallbacks"] else ""
+        return f"{rinfo['full_id']}{var}{tag}{mark}{fb}"
+
     for name, cfg in presets.items():
-        agents = cfg.get("agents", cfg) if isinstance(cfg, dict) else {}
-        rows.append((f"{'*' if name == active else ' '} {name}", *(fmt_model(agents.get(r)) for r in ROLES)))
-    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-    for i, row in enumerate(rows):
-        print("  ".join(cell.ljust(widths[j]) for j, cell in enumerate(row)))
-        i == 0 and print("  ".join("-" * w for w in widths))
+        if not isinstance(cfg, dict):
+            continue
+        agents = cfg.get("agents", cfg)
+        agents = agents if isinstance(agents, dict) else {}
+        resolved = [resolve_role(r, agents.get(r), auth_map) for r in ROLES]
+        rev = "cross" if check_cross_family(resolved[0], resolved[1:])[0] else "same!"
+        rows.append((f"{'*' if name == active else ' '} {name}", *(_fmt_resolved(r) for r in resolved), rev))
+    for ln in core.fmt_table(rows, sep=True):
+        print(ln)
     return 0
 
 def cmd_use(name: str) -> int:
     ok, msg = set_default_preset(cfg_dir(), name)
-    return (print(f"Default preset set to: {msg}") or 0) if ok else (print(f"error: {msg}", file=sys.stderr) or 1)
+    print(f"Default preset set to: {msg}" if ok else f"error: {msg}", file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
 
-def collect_doctor_checks(cdir: Path | None = None, ddir: Path | None = None, sec_env: Path | None = None) -> list[tuple[str, str]]:
+def collect_doctor_checks(
+    cdir: Path | None = None, ddir: Path | None = None, sec_env: Path | None = None,
+) -> list[tuple[str, str]]:
     cdir, ddir, sec_env = cdir or cfg_dir(), ddir or data_dir(), sec_env or secrets_env_path()
     checks: list[tuple[str, str]] = []
     if not (oc_bin := shutil.which("opencode")):
@@ -296,83 +512,50 @@ def collect_doctor_checks(cdir: Path | None = None, ddir: Path | None = None, se
         p = subprocess.run([oc_bin, "--version"], capture_output=True, text=True)
         ver = (p.stdout or p.stderr).strip()
         m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
-        checks.append(("ok" if p.returncode == 0 and m and int(m.group(1)) >= 2 else "fail", ver if ver.startswith("opencode") else f"opencode {ver or 'error'}"))
-    agents_md = Path.home() / ".agents" / "AGENTS.md"
-    checks.append(("ok" if agents_md.is_file() else "fail", f"{agents_md} {'present' if agents_md.is_file() else 'missing'}"))
-    for fname, check in (
-        ("opencode.jsonc", lambda d: any((isinstance(x, str) and x.startswith("oh-my-opencode-slim")) or (isinstance(x, dict) and str(x.get("package", "")).startswith("oh-my-opencode-slim")) for x in d.get("plugins", []))),
+        ok_v = p.returncode == 0 and m is not None and int(m.group(1)) >= 2
+        checks.append(("ok" if ok_v else "fail", ver if ver.startswith("opencode") else f"opencode {ver or 'error'}"))
+    amd = Path.home() / ".agents" / "AGENTS.md"
+    checks.append(("ok" if amd.is_file() else "fail", f"{amd} {'present' if amd.is_file() else 'missing'}"))
+    _slim_ok = lambda d: any(
+        (isinstance(x, str) and x.startswith("oh-my-opencode-slim"))
+        or (isinstance(x, dict) and str(x.get("package", "")).startswith("oh-my-opencode-slim"))
+        for x in d.get("plugins", [])
+    )
+    for fname, chk in (
+        ("opencode.jsonc", _slim_ok),
         ("oh-my-opencode-slim.jsonc", lambda d: isinstance(d.get("presets"), dict) and d.get("preset") in d["presets"]),
     ):
         try:
-            ok = check(parse_jsonc((cdir / fname).read_text(encoding="utf-8")))
+            ok = chk(parse_jsonc((cdir / fname).read_text(encoding="utf-8")))
             checks.append(("ok" if ok else "fail", f"{fname} parsed ({'valid' if ok else 'missing required entry'})"))
         except Exception as exc:
             checks.append(("fail", f"{cdir / fname}: {exc}"))
     checks.extend(_perm_and_legacy_checks(cdir, ddir, sec_env))
     if oc_bin:
         sp = subprocess.run([oc_bin, "service", "status"], capture_output=True, text=True)
-        raw_st = (sp.stdout or sp.stderr).strip()
-        st = raw_st.splitlines()[0].strip() if raw_st else ""
+        st = ((sp.stdout or sp.stderr).strip().splitlines() or [""])[0].strip()
         if sp.returncode != 0:
             checks.append(("warn", f"opencode service status exited {sp.returncode}" + (f": {st}" if st else "")))
         elif st.lower() == "stopped":
             checks.append(("ok", "opencode service stopped"))
         else:
             checks.append(("warn", f"opencode service {st or 'active'} (oc uses --standalone)"))
-        p = subprocess.run([oc_bin, "debug", "agents", "--standalone"], capture_output=True, text=True, env={**os.environ, "OPENCODE_CONFIG_PROJECT_DISABLE": "1"})
+        p = subprocess.run([oc_bin, "debug", "agents", "--standalone"], capture_output=True, text=True,
+                           env={**os.environ, "OPENCODE_CONFIG_PROJECT_DISABLE": "1"})
         if p.returncode != 0:
             checks.append(("fail", f"opencode debug agents --standalone exited {p.returncode}"))
         else:
             try:
                 loaded = {a.get("id") for a in json.loads(p.stdout) if isinstance(a, dict)}
-                missing = [r for r in ROLES if r not in loaded]
-                checks.append(("ok" if not missing else "fail", "all 5 agents loaded" if not missing else f"missing agents: {', '.join(missing)}"))
+                miss = [r for r in ROLES if r not in loaded]
+                checks.append(("ok" if not miss else "fail",
+                               "all 5 agents loaded" if not miss else f"missing agents: {', '.join(miss)}"))
             except Exception as exc:
                 checks.append(("fail", f"failed parsing debug agents output: {exc}"))
     return checks
 
 def cmd_doctor() -> int:
-    checks = collect_doctor_checks()
-    for lvl, msg in checks:
-        print(f"[{lvl}] {msg}")
-    fails, warns = sum(lvl == "fail" for lvl, _ in checks), sum(lvl == "warn" for lvl, _ in checks)
-    return print(f"Summary: {fails} failed, {warns} warnings") or (1 if fails else 0)
-
-
-def _parse_env_value(raw_val: str) -> str | None:
-    if raw_val[:1] in (" ", "\t") and raw_val.lstrip().startswith("#"):
-        return ""
-    if not (val := raw_val.strip()):
-        return ""
-    if val[0] == "'":
-        end = val.find("'", 1)
-        return val[1:end] if end >= 0 and (not val[end + 1:] or re.fullmatch(r"[ \t]*(?:#.*)?", val[end + 1:])) else None
-    if val[0] == '"':
-        out, i = [], 1
-        while i < len(val):
-            if val[i] == "\\":
-                if i + 1 >= len(val):
-                    return None
-                out.append(val[i + 1] if val[i + 1] in ('"', "\\") else "\\" + val[i + 1]); i += 2
-            elif val[i] == '"':
-                return "".join(out) if not val[i + 1:] or re.fullmatch(r"[ \t]*(?:#.*)?", val[i + 1:]) else None
-            else:
-                out.append(val[i]); i += 1
-        return None
-    return re.sub(r"\s+#.*$", "", raw_val).strip()
-
-def load_secrets(path: Path, env: dict[str, str]) -> None:
-    if path.is_file():
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = re.sub(r"^export[ \t]+", "", raw.strip())
-            if line and not line.startswith("#") and (m := re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)):
-                if (val := _parse_env_value(m.group(2))) is not None:
-                    env.setdefault(m.group(1), val)
-
-def apply_env_aliases(env: dict[str, str]) -> None:
-    for src, dst in ENV_ALIASES:
-        if env.get(src) and not env.get(dst):
-            env[dst] = env[src]
+    return core.print_doctor(collect_doctor_checks())
 
 def skip_global_flags(pre: list[str], i: int) -> int:
     while i < len(pre):
@@ -397,7 +580,9 @@ def inject_standalone(args: list[str]) -> list[str]:
         return [*args[: i + 1], "--standalone", *args[i + 1:]]
     if cmd in TWO_LEVEL:
         j = skip_global_flags(pre, i + 1)
-        return [*args[: j + 1], "--standalone", *args[j + 1:]] if j < len(pre) and not pre[j].startswith("-") and (TWO_LEVEL[cmd] is None or pre[j] in TWO_LEVEL[cmd]) else list(args)
+        if j < len(pre) and not pre[j].startswith("-") and (TWO_LEVEL[cmd] is None or pre[j] in TWO_LEVEL[cmd]):
+            return [*args[: j + 1], "--standalone", *args[j + 1:]]
+        return list(args)
     return ["--standalone", *args]
 
 def should_launch_tui(argv: list[str], env: Mapping[str, str], is_tty: bool) -> bool:
@@ -406,174 +591,270 @@ def should_launch_tui(argv: list[str], env: Mapping[str, str], is_tty: bool) -> 
 def plan_launch_args(oc_args: list[str], session_id: str | None = None) -> list[str]:
     return inject_standalone(["-s", session_id, *oc_args] if session_id else list(oc_args))
 
-def apply_launch_env(env: dict[str, str], preset: str | None = None, solo: bool = False, from_tui: bool = False) -> dict[str, str]:
+def apply_launch_env(
+    env: dict[str, str], preset: str | None = None, solo: bool = False, from_tui: bool = False,
+) -> dict[str, str]:
     if solo:
-        env["OH_MY_OPENCODE_SLIM_DISABLE"] = "1"; from_tui and env.pop("OH_MY_OPENCODE_SLIM_PRESET", None)
+        env["OH_MY_OPENCODE_SLIM_DISABLE"] = "1"
+        if from_tui:
+            env.pop("OH_MY_OPENCODE_SLIM_PRESET", None)
     else:
-        from_tui and env.pop("OH_MY_OPENCODE_SLIM_DISABLE", None)
+        if from_tui:
+            env.pop("OH_MY_OPENCODE_SLIM_DISABLE", None)
         if preset is not None:
             env["OH_MY_OPENCODE_SLIM_PRESET"] = preset
     return env
 
-
-def _clean(text: object) -> str:
-    s = CTRL_RE.sub("", str(text).replace("\t", " ").replace("\r", " ").replace("\n", " "))
-    return s if _UTF8 else s.translate(_ASCII).encode("ascii", "replace").decode()
-
-def _clip(text: str, width: int) -> str:
-    return "" if width <= 0 else (text if len(text) <= width else (text[:width - 1] + _clean("…") if width > 1 else text[:1]))
-
-class _Screen:
-    def __init__(self, win: object) -> None:
-        self.win, self.colors = win, {}
-        with suppress(Exception):
-            "ESCDELAY" not in os.environ and curses.set_escdelay(25)
-        with suppress(curses.error):
-            curses.curs_set(0)
-        win.timeout(100)  # type: ignore[attr-defined]
-        if not os.environ.get("NO_COLOR"):
-            with suppress(curses.error, ValueError):
-                curses.use_default_colors()
-                for i, (m, c) in enumerate((("✓", curses.COLOR_GREEN), ("!", curses.COLOR_YELLOW), ("✗", curses.COLOR_RED)), 1):
-                    curses.init_pair(i, c, -1); self.colors[m] = curses.color_pair(i)
-
-    def put(self, y: int, x: int, text: str, attr: int = 0) -> None:
-        rows, cols = self.win.getmaxyx()  # type: ignore[attr-defined]
-        if 0 <= y < rows and 0 <= x < cols - 1:
-            with suppress(curses.error):
-                self.win.addstr(y, x, _clip(_clean(text), cols - x - 1), attr)  # type: ignore[attr-defined]
-
-    def read_key(self) -> str:
-        names = {9: "Tab", 10: "Enter", 13: "Enter", 27: "Esc", curses.KEY_ENTER: "Enter", curses.KEY_BTAB: "Shift-Tab",
-                 curses.KEY_RESIZE: "Resize", curses.KEY_UP: "Up", curses.KEY_DOWN: "Down", curses.KEY_LEFT: "Left",
-                 curses.KEY_RIGHT: "Right", curses.KEY_HOME: "Home", curses.KEY_END: "End", curses.KEY_PPAGE: "PgUp", curses.KEY_NPAGE: "PgDn"}
-        while True:
-            if (code := self.win.getch()) == -1:  # type: ignore[attr-defined]
-                if not os.isatty(0):
-                    raise curses.error("disconnected")
-                continue
-            if code == 3:
-                raise KeyboardInterrupt
-            if code in names or 32 <= code <= 126:
-                return names.get(code, chr(code))
-
-    def chrome(self, title: str, badge: str, message: str, footer: list[tuple[str, str]]) -> tuple[int, int]:
-        rows, cols = self.win.getmaxyx()  # type: ignore[attr-defined]
-        self.win.erase()  # type: ignore[attr-defined]
-        width = max(1, cols - 1)
-        if rows < 12 or cols < 48:
-            self.put(rows // 2, 1, f"Resize terminal (>= 48x12, now {cols}x{rows}) or press q", curses.A_BOLD)
-            self.win.refresh(); return 0, 0  # type: ignore[attr-defined]
-        b_txt = _clean(badge)
-        right = max(1, width - len(b_txt))
-        self.put(0, 0, _clip(_clean(title), right - 1), curses.A_BOLD)
-        b_txt and self.put(0, right, b_txt, self.colors.get(badge[:1], 0) | curses.A_BOLD)
-        self.put(1, 0, "─" * width, curses.A_DIM)
-        if message:
-            self.put(rows - 2, 0, message)
-            message[:1] in self.colors and self.put(rows - 2, 0, message[:1], self.colors[message[:1]])
-        x = 0
-        for i, (k, lbl) in enumerate(footer):
-            tail = f" {lbl}{' · ' if i + 1 < len(footer) else ''}"
-            if x + len(_clean(k + tail)) > width:
-                break
-            self.put(rows - 1, x, k, curses.A_BOLD); self.put(rows - 1, x + len(_clean(k)), tail, curses.A_DIM)
-            x += len(_clean(k + tail))
-        return width, rows - 4
-
-def _screen_sessions(ui: _Screen, ddir: Path, cwd: Path) -> str | None:
-    items, home_str, idx, top = list_sessions(ddir / "opencode.db", cwd, limit=20), str(Path.home()), 0, 0
-    footer = [("Enter", "resume"), ("j/k", "move"), ("Esc", "back")]
-    while True:
-        width, height = ui.chrome(f"oc {VERSION} · Sessions ({len(items)})", f"* {cwd.name or str(cwd)}", "", footer)
-        if height > 0:
-            if not items:
-                ui.put(3, 0, "No sessions found in opencode.db. Press Esc to return.", curses.A_DIM)
-            else:
-                page = max(1, height - 1)
-                idx, top = max(0, min(idx, len(items) - 1)), min(idx, max(top, idx - page + 1))
-                age_w = max(4, *(len(s["age"]) for s in items))
-                title_w = max(12, min(42, width - age_w - 26))
-                dir_w = max(8, width - age_w - title_w - 8)
-                ui.put(2, 0, f"  {'AGE'.ljust(age_w)}  {'TITLE'.ljust(title_w)}  DIRECTORY", curses.A_DIM)
-                for row_i, s in enumerate(items[top:top + page]):
-                    i = top + row_i
-                    d_disp = ("~" + s["directory"][len(home_str):]) if (s["directory"] == home_str or s["directory"].startswith(home_str + os.sep)) else s["directory"]
-                    line = f"{'› ' if i == idx else '  '}{s['age'].ljust(age_w)}  {_clip(_clean(s['title']), title_w).ljust(title_w)}  {_clip(('* ' if s['in_cwd'] else '  ') + _clean(d_disp), dir_w)}"
-                    ui.put(3 + row_i, 0, line, curses.A_REVERSE if i == idx else 0)
-            ui.win.refresh()  # type: ignore[attr-defined]
-        key = ui.read_key()
-        if key in ("Esc", "q"):
-            return None
-        if items and key == "Enter":
-            return items[idx]["id"]
-        if items and (step := {"Down": 1, "j": 1, "Up": -1, "k": -1, "PgDn": max(1, height - 1), "PgUp": -max(1, height - 1), "Home": -len(items), "End": len(items)}.get(key, 0)):
-            idx = max(0, min(len(items) - 1, idx + step))
-
-def _screen_doctor(ui: _Screen, cdir: Path, ddir: Path, sec_env: Path) -> None:
-    symbols, checks, top = {"ok": "✓", "warn": "!", "fail": "✗"}, None, 0
-    footer = [("r", "recheck"), ("j/k", "scroll"), ("Esc", "back")]
-    while True:
-        if checks is None:
-            _, init_h = ui.chrome(f"oc {VERSION} · Doctor", "Checking...", "", footer)
-            if init_h > 0:
-                ui.put(3, 0, "Running OpenCode v2 checks...", curses.A_DIM)
-            ui.win.refresh()  # type: ignore[attr-defined]
-            checks, top = collect_doctor_checks(cdir, ddir, sec_env), 0
-        fails, warns = sum(lvl == "fail" for lvl, _ in checks), sum(lvl == "warn" for lvl, _ in checks)
-        badge = STATUS_BADGES["blocked" if fails else ("attention" if warns else "ready")]
-        _, height = ui.chrome(f"oc {VERSION} · Doctor", badge, f"Summary: {fails} failed, {warns} warnings", footer)
-        if height > 0:
-            top = max(0, min(top, max(0, len(checks) - height)))
-            for i, (lvl, msg) in enumerate(checks[top:top + height]):
-                sym = symbols.get(lvl, "?")
-                msg_col = len(sym if _UTF8 else sym.translate(_ASCII)) + 1
-                ui.put(2 + i, 0, sym, ui.colors.get(sym, 0) | curses.A_BOLD); ui.put(2 + i, msg_col, msg)
-            ui.win.refresh()  # type: ignore[attr-defined]
-        key = ui.read_key()
-        if key in ("Esc", "q"):
-            return
-        if key == "r":
-            checks = None
-        elif key in ("Down", "j", "Up", "k"):
-            top = max(0, top + (1 if key in ("Down", "j") else -1))
-
-def _run_tui(cdir: Path, cwd: Path, env: Mapping[str, str], ddir: Path, sec_env: Path) -> tuple[str, str | None, bool, str | None]:
-    if curses is None:
+def _run_tui(
+    cdir: Path, cwd: Path, env: Mapping[str, str], ddir: Path, sec_env: Path,
+) -> tuple[str, str | None, bool, str | None]:
+    try:
+        import tui
+    except Exception:
         return "fallback", None, False, None
-    started = False
+    if tui.curses is None:
+        return "fallback", None, False, None
+    cache: dict[str, list[dict]] = {}
 
-    def app(win: object) -> tuple[str, str | None, bool, str | None]:
-        nonlocal started
-        started, ui, selected, solo, message = True, _Screen(win), None, False, ""
+    def get_models(ui: tui.Frame, force: bool = False) -> list[dict]:
+        if force or "models" not in cache:
+            ui.status_bar("Discovering models via opencode models --standalone...")
+            cache["models"] = discover_models(cdir, env, ddir)
+        return cache["models"]
+
+    def _mval(v: str) -> str | None:
+        ok, err = core.validate_model_id(v)
+        return None if ok else err
+
+    def _screen_auth() -> None:
+        if (oc_bin := shutil.which("opencode")):
+            with tui.suspended(prompt_return=True), suppress(KeyboardInterrupt, OSError):
+                subprocess.run([oc_bin, "auth", "login", "--standalone"], env=dict(env))
+            cache.pop("models", None)
+
+    def _screen_sessions(ui: tui.Frame) -> str | None:
+        items = list_sessions(ddir / "opencode.db", cwd, limit=25)
+        rows = [(s["age"], s["title"], ("* " if s["in_cwd"] else "  ") + core.shorten_home(s["directory"])) for s in items]
+        lst = tui.List(rows, header=("AGE", "TITLE", "DIRECTORY"), empty="No sessions found in opencode.db.")
+        keys = [("Enter", "resume"), ("/", "filter"), ("j/k", "move"), ("Esc", "back")]
+        sel = lst.select(ui, f"oc {VERSION} · Sessions ({len(items)})", f"* {cwd.name or str(cwd)}", keys)
+        return items[sel]["id"] if sel is not None else None
+
+    def _screen_fallbacks(ui: tui.Frame, role: str, entry: dict) -> bool:
+        raw_m = entry.get("model")
+        init_chain = list(raw_m) if isinstance(raw_m, list) else ([raw_m] if raw_m else [])
+
+        def _rows(items: list) -> list[tuple[str, str, str]]:
+            amap = detect_provider_auth(env, cdir, ddir)
+            out = []
+            for i, it in enumerate(items):
+                mid = str(it.get("id") or "") if isinstance(it, dict) else str(it)
+                p = mid.partition("/")[0]
+                out.append((f"[{i}]" + (" primary" if i == 0 else ""), mid, f"{p} ({amap[p]}) ✓" if p in amap else f"{p} !"))
+            return out
+
+        def _add(items: list) -> object | None:
+            pk = tui.Picker(get_models(ui), on_refresh=lambda: get_models(ui, True), manual_validator=_mval)
+            return _append_fallback(items, *picked) if (picked := pk.run(ui, f"Add Fallback · {role}")) else None
+
+        changed, chain = tui.edit_chain(ui, f"oc {VERSION} · Fallbacks · {role}", init_chain, render_rows=_rows, on_add=_add)
+        if changed and chain:
+            if len(chain) == 1 and isinstance(chain[0], dict):
+                entry["model"] = str(chain[0].get("id") or "")
+                if v := chain[0].get("variant"):
+                    entry["variant"] = v
+                else:
+                    entry.pop("variant", None)
+            else:
+                entry["model"] = chain[0] if len(chain) == 1 and isinstance(chain[0], str) else chain
+        return changed
+
+    def _screen_edit_lineup(ui: tui.Frame, preset: str) -> str | None:
+        tpath, scope, pcfg, err = core.resolve_preset_target(slim_path(cdir), find_project_slim(cwd), preset)
+        if err or tpath is None or pcfg is None:
+            ui.notice("Edit Lineup", err or f"Preset '{preset}' not found")
+            return preset
+        box: dict[str, object] = {"pcfg": pcfg, "agents": pcfg["agents"] if isinstance(pcfg.get("agents"), dict) else pcfg, "res": []}
+
+        def _render():
+            agents = box["agents"]
+            res = [resolve_role(r, agents.get(r), detect_provider_auth(env, cdir, ddir)) for r in ROLES]
+            box["res"] = res
+            cok, rnote = check_cross_family(res[0], res[1:])
+            unready = sorted({r["provider"] for r in res if not r["ready"] and r["provider"] != "-"})
+            rows = [(r["role"], r["model"] + (f" (+{r['fallbacks']})" if r["fallbacks"] else ""), r["variant"],
+                     f"{core.fmt_provider(r)} {'✓' if r['ready'] else '!'}" if r["provider"] != "-" else "-") for r in res]
+            return rows, cok, rnote, unready, any(r["auth"] == "api$" for r in res)
+
+        def _edit(k: str, idx: int, role: str) -> bool:
+            agents, cr = box["agents"], box["res"][idx]
+            if k == "Enter":
+                pk = tui.Picker(get_models(ui), on_refresh=lambda: get_models(ui, True), manual_validator=_mval)
+                cur_m, cur_v = ("" if cr["full_id"] == "-" else cr["full_id"]), ("" if cr["variant"] == "default" else cr["variant"])
+                if (picked := pk.run(ui, f"Pick Model · {role}", cur_m, cur_v)) and picked[0]:
+                    agents[role] = _set_role_primary(agents.get(role), picked[0], picked[1])
+                    return True
+                return False
+            if k == "f":
+                ent = dict(agents.get(role)) if isinstance(agents.get(role), dict) else {}
+                if _screen_fallbacks(ui, role, ent):
+                    agents[role] = ent
+                    return True
+                return False
+            opts = next((tuple(it["variants"]) for it in cache.get("models", ())
+                         if it["id"] == cr["full_id"] and it.get("variants")), DEFAULT_VARIANTS)
+            agents[role] = _cycle_role_variant(agents.get(role), cr["fallback_index"], opts, -1 if k == "Left" else 1)
+            return True
+
+        def _save(new_name: str, old_name: str | None = None) -> str | None:
+            try:
+                rename_preset_file(tpath, old_name, new_name, box["pcfg"]) if old_name else save_preset_edit(tpath, new_name, box["pcfg"])
+                return None
+            except Exception as exc:
+                return str(exc)
+
+        def _reload(cur_name: str) -> bool:
+            dn = core.read_jsonc_obj(tpath)[0]
+            if isinstance(dn.get("presets"), dict) and cur_name in dn["presets"]:
+                box["pcfg"] = copy.deepcopy(dn["presets"][cur_name])
+                box["agents"] = box["pcfg"]["agents"] if isinstance(box["pcfg"].get("agents"), dict) else box["pcfg"]
+                return True
+            return False
+
+        return tui.edit_lineup(
+            ui, f"oc {VERSION}", preset, scope, tpath, ROLES, "variant", env,
+            render_fn=_render, on_edit=_edit,
+            validate_name=lambda v, allow: core.validate_preset_name(tpath, v, allow),
+            save_fn=_save, can_delete=lambda: len(core.read_jsonc_obj(tpath)[0].get("presets") or {}) > 1,
+            on_delete=lambda n: delete_preset_file(tpath, n), on_reload=_reload,
+        )
+
+    def _screen_custom_models(ui: tui.Frame) -> None:
+        oc_cfg = opencode_cfg_path(cdir)
+
+        def _load() -> list[dict]:
+            provs = (core.read_jsonc_obj(oc_cfg)[0].get("providers") or {}) if oc_cfg.is_file() else {}
+            out = []
+            for pid, pcfg in provs.items() if isinstance(provs, dict) else ():
+                if not isinstance(pcfg, dict):
+                    continue
+                s = pcfg.get("settings") if isinstance(pcfg.get("settings"), dict) else {}
+                burl, ak = str(s.get("baseURL") or s.get("baseUrl") or ""), str(s.get("apiKey") or "")
+                for mid, mcfg in (pcfg.get("models") or {}).items() if isinstance(pcfg.get("models"), dict) else ():
+                    if isinstance(mcfg, dict):
+                        lim = mcfg.get("limit") if isinstance(mcfg.get("limit"), dict) else {}
+                        caps = mcfg.get("capabilities") if isinstance(mcfg.get("capabilities"), dict) else {}
+                        reas = caps.get("reasoning")
+                        out.append({
+                            "pid": pid, "mid": mid, "name": str(mcfg.get("name") or mid), "base_url": burl,
+                            "auth": ak if ak.startswith(("{env:", "{file:")) else "none",
+                            "context": int(lim.get("context") or 131072), "output": int(lim.get("output") or 32768),
+                            "vision": "image" in (caps.get("input") if isinstance(caps.get("input"), list) else []),
+                            "reasoning": bool(reas.get("supported", True)) if isinstance(reas, dict) else bool(reas),
+                        })
+            return out
+
+        def _form(init: dict | None) -> str:
+            ex_p = (core.read_jsonc_obj(oc_cfg)[0].get("providers") or {}) if oc_cfg.is_file() else {}
+            d = init or {}
+            fields = [
+                {"key": "pid", "label": "Provider ID", "value": d.get("pid", ""), "hint": "e.g. local-llm",
+                 "validator": lambda v, _: None if core.PID_RE.fullmatch(v.strip()) else "Use [A-Za-z0-9_-]"},
+                {"key": "mid", "label": "Model ID", "value": d.get("mid", ""), "hint": "API model name",
+                 "validator": lambda v, _: None if _MID_RE.fullmatch(v.strip()) else "1..120 ASCII chars"},
+                {"key": "name", "label": "Display Name", "value": d.get("name", ""), "hint": "Friendly label"},
+                {"key": "base_url", "label": "Base URL", "value": d.get("base_url", ""),
+                 "hint": "http(s)://... (blank reuses existing)", "validator": core.make_url_validator(ex_p)},
+                {"key": "auth", "label": "Auth Ref", "value": d.get("auth", "none"),
+                 "hint": "{env:VAR}, {file:...}, or none", "validator": lambda v, _: validate_auth_ref(v)},
+                {"key": "context", "label": "Context Limit", "value": str(d.get("context", 131072)), "validator": core.validate_pos_int},
+                {"key": "output", "label": "Max Output", "value": str(d.get("output", 32768)), "validator": core.validate_pos_int},
+                {"key": "vision", "label": "Vision", "value": "yes" if d.get("vision") else "no", "choices": ("no", "yes")},
+                {"key": "reasoning", "label": "Reasoning", "value": "yes" if d.get("reasoning", True) else "no", "choices": ("yes", "no")},
+            ]
+            if (vals := tui.Form(fields).run(ui, f"oc {VERSION} · {'Edit' if init else 'Add'} Custom Model", oc_cfg.name)) is None:
+                return ""
+            try:
+                save_custom_model(
+                    oc_cfg, vals["pid"].strip(), vals["mid"].strip(), name=vals["name"].strip(),
+                    base_url=vals["base_url"].strip(), auth=vals["auth"].strip(),
+                    context=int(vals["context"].strip()), output=int(vals["output"].strip()),
+                    vision=vals["vision"] == "yes", reasoning=vals["reasoning"] == "yes",
+                )
+                cache.pop("models", None)
+                return f"✓ Saved {vals['pid'].strip()}/{vals['mid'].strip()}"
+            except Exception as exc:
+                return f"✗ {exc}"
+
+        def _del(e: dict) -> tuple[bool, str]:
+            ref = f"{e['pid']}/{e['mid']}"
+            used = find_model_references(cdir, cwd, ref)
+            body = f"Model {ref} is referenced by: {', '.join(used)}.\n\nDelete anyway?" if used else f"Delete custom model {ref}?"
+            if not ui.confirm("Delete Custom Model", body, "Delete"):
+                return False, ""
+            try:
+                delete_custom_model(oc_cfg, e["pid"], e["mid"])
+                cache.pop("models", None)
+                return True, f"✓ Deleted {ref}"
+            except Exception as exc:
+                return False, f"✗ {exc}"
+
+        tui.crud_list(
+            ui, lambda n: f"oc {VERSION} · Custom Models ({n})", oc_cfg.name,
+            header=("PROVIDER", "MODEL", "NAME", "CTX", "AUTH / URL"),
+            empty="No custom models. Press a to add.", load_fn=_load,
+            row_fn=lambda e: (e["pid"], e["mid"], e["name"], f"{e['context'] // 1000}k", f"{e['auth']} · {e['base_url']}"),
+            on_add=lambda: _form(None), on_edit=_form, on_delete=_del,
+            on_editor=lambda: (tui.open_editor(oc_cfg, env), cache.pop("models", None)),
+        )
+
+    def _app(ui: tui.Frame) -> tuple[str, str | None, bool, str | None]:
+        selected, solo, message = None, False, ""
+        footer = [("Enter", "launch"), ("Tab", "preset"), ("e", "edit"),
+                  ("M", "models"), ("a", "auth"), ("s", "sessions"), ("?", "help")]
+        help_items = [
+            ("Enter", "Launch OpenCode (--standalone) with selected preset"),
+            ("Tab / → / l", "Next preset"), ("Shift-Tab / ← / h", "Previous preset"),
+            ("e", "Edit lineup, variants, fallbacks, clone/rename/delete"),
+            ("M", "Manage custom providers & models in opencode.jsonc"),
+            ("a", "Run opencode auth login --standalone"),
+            ("d", "Save selected preset as global default"), ("m", "Toggle Team <-> Solo"),
+            ("s", "Browse & resume recent sessions"), ("c", "Run Doctor checks"), ("q / Esc", "Quit"),
+        ]
         while True:
-            card = build_card_data(cdir, cwd, env, ddir, preset=selected, solo=solo, sec_env=sec_env)
+            card = build_card_data(cdir, cwd, env, ddir, preset=selected, solo=solo, sec_env=sec_env, probe_local=True)
             names, selected = card["presets"], card["preset"] or selected
-            title = (f"oc {VERSION} · solo" if solo else
-                     (f"oc {VERSION} · {selected} ({names.index(selected) + 1} of {len(names)}){' [*default]' if selected == card['global_default'] else ''}"
-                      if names and selected in names else f"oc {VERSION} · no presets"))
-            footer = [("Enter", "launch"), ("Tab/←→", "preset"), ("d", "default"), ("m", "team" if solo else "solo"), ("s", "sessions"), ("c", "doctor"), ("q", "quit")]
-            width, height = ui.chrome(title, STATUS_BADGES[card["status"]], message, footer)
-            if height > 0:
-                for i, line in enumerate(render_lineup_lines(card)[:height]):
-                    attr = curses.A_DIM if line.startswith("ROLE") else (curses.A_BOLD if line.startswith(("Mode ", "Lead ")) else 0)
-                    ui.put(2 + i, 0, line, attr)
-                    if line[:1] in ui.colors:
-                        ui.put(2 + i, 0, line[:1], ui.colors[line[:1]] | curses.A_BOLD)
-                    elif _UTF8 and line.endswith((" ✓", " !")) and len(line) <= width and line[-1] in ui.colors:
-                        ui.put(2 + i, len(line) - 1, line[-1], ui.colors[line[-1]] | curses.A_BOLD)
-                ui.win.refresh()  # type: ignore[attr-defined]
-            key, message = ui.read_key(), ""
-            if key in ("q", "Esc"):
+            title = tui.card_title("oc", VERSION, card)
+            w, h = ui.chrome(title, tui.STATUS_BADGES[card["status"]], 0, footer, message=message)
+            if h > 0:
+                ui.draw_card_lines(render_lineup_lines(card), w, h)
+            k, message = ui.read_safe(h), ""
+            if h == 0:
+                if k in ("q", "Esc"):
+                    return "quit", None, False, None
+                continue
+            if k in ("q", "Esc"):
                 return "quit", None, False, None
-            if key == "Enter":
+            if k == "?":
+                ui.help_dialog(f"oc {VERSION}", help_items)
+            elif k == "Enter":
                 if card["status"] != "blocked":
                     return "launch", (None if solo else selected), solo, None
                 message = f"✗ {card['blockers'][0]}" if card["blockers"] else "✗ Cannot launch"
-            elif key in ("Tab", "Right", "l", "Shift-Tab", "Left", "h") and names:
-                solo, step = False, -1 if key in ("Shift-Tab", "Left", "h") else 1
+            elif k in ("Tab", "Right", "l", "Shift-Tab", "Left", "h") and names:
+                solo, step = False, -1 if k in ("Shift-Tab", "Left", "h") else 1
                 selected = names[(names.index(selected) + step) % len(names)] if selected in names else names[0]
-            elif key == "d":
+            elif k == "e":
+                if selected:
+                    selected = _screen_edit_lineup(ui, selected) or selected
+                else:
+                    message = "! No preset available to edit"
+            elif k == "M":
+                _screen_custom_models(ui)
+            elif k == "a":
+                _screen_auth()
+                message = "✓ Refreshed provider auth"
+            elif k == "d":
                 if solo or not selected:
                     message = "! Switch to Team mode (m) to set a default preset"
                 else:
@@ -582,46 +863,57 @@ def _run_tui(cdir: Path, cwd: Path, env: Mapping[str, str], ddir: Path, sec_env:
                         message = f"✓ Default preset set to {info}" if ok else f"! {info}"
                     except (OSError, ValueError) as exc:
                         message = f"✗ {exc}"
-            elif key == "m":
+            elif k == "m":
                 solo = not solo
-            elif key == "s" and (sid := _screen_sessions(ui, ddir, cwd)):
+            elif k == "s" and (sid := _screen_sessions(ui)):
                 if card["status"] != "blocked":
                     return "launch", (None if solo else selected), solo, sid
                 message = f"✗ {card['blockers'][0]}" if card["blockers"] else "✗ Cannot launch"
-            elif key == "c":
-                _screen_doctor(ui, cdir, ddir, sec_env)
+            elif k == "c":
+                tui.run_checks(
+                    ui, f"oc {VERSION} · Doctor",
+                    lambda: collect_doctor_checks(cdir, ddir, sec_env), loading="Running OpenCode v2 checks...",
+                )
 
     try:
-        return curses.wrapper(app)
+        return tui.run(_app)  # type: ignore[return-value]
     except KeyboardInterrupt:
         return "quit", None, False, None
-    except (curses.error, OSError):
-        return ("quit", None, False, None) if started else ("fallback", None, False, None)
-
+    except Exception as exc:
+        is_ce = tui.curses is not None and isinstance(exc, tui.curses.error)
+        return ("fallback", None, False, None) if is_ce else ("quit", None, False, None)
 
 def main(argv: list[str]) -> int:
-    hasattr(signal, "SIGPIPE") and signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if argv in (["-h"], ["--help"], ["help"]):
-        return print(f"oc {VERSION} — OpenCode v2 launcher & preset helper\n\nUsage:\n"
-                     "  oc                                    Open Launch Card TUI (interactive TTY)\n"
-                     "  oc --go | -q                          Launch default preset immediately\n"
-                     "  oc [-p|--preset <name>] [--solo] [opencode args...]\n"
-                     "  oc presets | use <preset> | doctor | init [args...]") or 0
+        return print(
+            f"oc {VERSION} — OpenCode v2 launcher, Launch Card TUI, and lineup editor\n\nUsage:\n"
+            "  oc                                    Open Launch Card TUI (interactive TTY)\n"
+            "  oc --go | -q                          Launch default preset immediately\n"
+            "  oc [-p|--preset <name>] [--solo] [opencode args...]\n"
+            "  oc presets | use <preset> | doctor | init [args...]"
+        ) or 0
     if argv in (["--version"], ["-V"]):
         return print(f"oc {VERSION}") or 0
     if argv and argv[0] in ("presets", "use", "doctor", "init"):
-        if argv[0] == "presets": return cmd_presets()
-        if argv[0] == "doctor": return cmd_doctor()
+        if argv[0] == "presets":
+            return cmd_presets()
+        if argv[0] == "doctor":
+            return cmd_doctor()
         if argv[0] == "use":
             return cmd_use(argv[1]) if len(argv) == 2 and argv[1] else (print("usage: oc use <preset>", file=sys.stderr) or 2)
         script = Path.home() / ".agents" / "scripts" / "project-init.py"
-        return (print(f"error: project-init script not found: {script}", file=sys.stderr) or 1) if not script.is_file() else os.execvp("python3", ["python3", str(script), *argv[1:]])
+        if not script.is_file():
+            return print(f"error: project-init script not found: {script}", file=sys.stderr) or 1
+        os.execvp("python3", ["python3", str(script), *argv[1:]])
 
     preset, solo, oc_args, i = None, False, [], 0
     while i < len(argv):
         a = argv[i]
         if a == "--":
-            oc_args.extend(argv[i:]); break
+            oc_args.extend(argv[i:])
+            break
         if a in ("-p", "--preset"):
             if i + 1 >= len(argv) or not argv[i + 1]:
                 return print(f"error: {a} requires a preset name", file=sys.stderr) or 2
@@ -635,24 +927,34 @@ def main(argv: list[str]) -> int:
         elif a in ("--go", "-q") and not oc_args:
             i += 1
         else:
-            oc_args.append(a); i += 1
+            oc_args.append(a)
+            i += 1
 
+    if solo and preset is not None:
+        return print("error: --solo cannot be combined with -p/--preset", file=sys.stderr) or 2
     pre = oc_args[: oc_args.index("--")] if "--" in oc_args else oc_args
     if any(a == "--server" or a.startswith("--server=") for a in pre) and (preset is not None or solo):
         return print("error: --server cannot be combined with -p/--preset or --solo", file=sys.stderr) or 2
-
+    cdir, cwd = cfg_dir(), Path.cwd()
+    if preset is not None:
+        mp = core.load_merged_presets(slim_path(cdir), find_project_slim(cwd), preset=preset, missing_label="config")
+        if preset not in mp["presets"]:
+            avail = ", ".join(mp["names"]) or "none"
+            return print(f"error: unknown preset '{preset}' (available: {avail})", file=sys.stderr) or 2
     env, sec_env = dict(os.environ), secrets_env_path()
-    load_secrets(sec_env, env); apply_env_aliases(env)
+    load_secrets(sec_env, env)
+    apply_env_aliases(env)
     session_id, from_tui = None, False
     if should_launch_tui(argv, env, sys.stdin.isatty() and sys.stdout.isatty()):
-        action, tui_preset, tui_solo, session_id = _run_tui(cfg_dir(), Path.cwd(), env, data_dir(), sec_env)
-        if action == "quit": return 0
-        if action == "launch": preset, solo, from_tui = tui_preset, tui_solo, True
+        action, tui_preset, tui_solo, session_id = _run_tui(cdir, cwd, env, data_dir(), sec_env)
+        if action == "quit":
+            return 0
+        if action == "launch":
+            preset, solo, from_tui = tui_preset, tui_solo, True
     apply_launch_env(env, preset=preset, solo=solo, from_tui=from_tui)
     if not (oc_bin := shutil.which("opencode")):
         return print("error: opencode binary not found on PATH", file=sys.stderr) or 127
     os.execvpe(oc_bin, ["opencode", *plan_launch_args(oc_args, session_id)], env)
-
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))

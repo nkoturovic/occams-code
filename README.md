@@ -1,13 +1,13 @@
 # occams-code
 
-Minimal OpenCode v2 integration layer for [occams-agentic](https://github.com/nkoturovic/occams-agentic). Provides native v2 JSONC configs, curated `oh-my-opencode-slim@3.0.9` presets, wiki bridge slash commands, and a zero-dependency `oc` launcher with a native Charmer-style `curses` Launch Card TUI.
+Minimal OpenCode v2 integration layer for [occams-agentic](https://github.com/nkoturovic/occams-agentic). Provides native v2 JSONC configs, curated `oh-my-opencode-slim@3.0.9` presets, wiki & study-notes slash commands (`/remember`, `/wiki`, `/wiki-lint`, `/notes`), and a zero-dependency `oc` (`v2.2.0`) launcher with a native Charmer-grade `curses` Launch Card TUI and interactive lineup & custom-model editors.
 
 ## Prerequisites
 
 - [OpenCode](https://opencode.ai) `>= 2.6.0`
 - Python `3.10+`
 - [occams-agentic](https://github.com/nkoturovic/occams-agentic) installed (`~/.agents/AGENTS.md`)
-- At least one configured provider key via `opencode auth login` (OpenRouter unlocks `balanced` out of the box)
+- At least one configured provider via `opencode auth login` (OpenAI OAuth + DeepSeek unlocks `frontier` out of the box)
 
 ## Quickstart
 
@@ -19,13 +19,13 @@ opencode plugin add oh-my-opencode-slim@3.0.9      # warm OpenCode v2 plugin cac
 oc doctor && oc presets
 ```
 
-Upgrading from `occams-code v1`? Run `./install.sh --migrate-v1` to archive legacy `.json` / lockfiles so OpenCode v2 does not merge stale v1 config underneath `.jsonc`.
+Upgrading from `occams-code v1`? Run `./install.sh --migrate-v1` to archive legacy `.json` / lockfiles so OpenCode v2 does not merge stale v1 config underneath `.jsonc`. Use `./install.sh --copy` for a self-contained copy (`bin/oc`, `lib/{core,tui}.py`, `AGENTS.md`, and `commands/`).
 
 ## `oc` CLI & Launch Card TUI
 
-Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `curses` **Launch Card** showing the active preset lineup (honoring nearest project `.opencode/oh-my-opencode-slim.json[c]` overrides), provider readiness, Council summary, and working folder. Non-TTY runs, `TERM=dumb`, `OC_NO_TUI=1`, `oc --go` / `oc -q`, and any command with arguments bypass the Launch Card immediately.
+Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `curses` **Launch Card** showing the active preset lineup (honoring nearest project `.opencode/oh-my-opencode-slim.json[c]` overrides), ordered fallback resolution to the first ready provider, cross-family review check, provider auth/billing badges (`sub`, `plan`, `local`, `api`, `api$`), live loopback Strata `/v1/status` hints (idle/busy & model-mismatch warnings), Council summary, and working folder. Non-TTY runs, `TERM=dumb`, `OC_NO_TUI=1`, `oc --go` / `oc -q`, and any command with arguments bypass the Launch Card immediately (without importing `curses`).
 
-`oc` always launches OpenCode in `--standalone` mode (never mutating configs on launch and never poisoning a background `opencode service` daemon), optionally loads `~/.config/secrets/env` as strict `KEY=VAL` pairs without shell evaluation, and derives standard cross-harness provider env aliases (`META_MODEL_API_KEY`, `ZAI_API_KEY`, `ZHIPU_API_KEY`, `MOONSHOT_API_KEY`, `HF_TOKEN`, `ALIBABA_TOKEN_PLAN_API_KEY` ↔ `QWEN_TOKEN_PLAN_API_KEY`, etc.) without overwriting explicit variables.
+`oc` always launches OpenCode in `--standalone` mode (never mutating configs on launch and never poisoning a background `opencode service` daemon), optionally loads `~/.config/secrets/env` as strict `KEY=VAL` pairs without shell evaluation, and derives canonical bidirectional cross-harness provider env aliases (`GOOGLE_API_KEY` ↔ `GEMINI_API_KEY` → `GOOGLE_GENERATIVE_AI_API_KEY`, `ALIBABA_CODING_PLAN_API_KEY` ↔ `QWEN_CODING_PLAN_API_KEY`, `ALIBABA_TOKEN_PLAN_API_KEY` ↔ `QWEN_TOKEN_PLAN_API_KEY`, `KIMI_PLATFORM_API_KEY` ↔ `MOONSHOT_API_KEY`, `Z_AI_API_KEY` ↔ `ZAI_API_KEY` → `ZHIPU_API_KEY`, `HUGGINGFACE_API_KEY` ↔ `HF_TOKEN`, `META_API_KEY` ↔ `META_MODEL_API_KEY`) without overwriting explicit variables.
 
 | Command | Action |
 |---|---|
@@ -33,7 +33,7 @@ Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `cu
 | `oc --go` / `oc -q` | Skip Launch Card and launch the default preset immediately in `--standalone` mode |
 | `oc -p <preset>` | Launch immediately with session override `OH_MY_OPENCODE_SLIM_PRESET=<preset>` |
 | `oc --solo` | Launch immediately with `oh-my-opencode-slim` disabled (`OH_MY_OPENCODE_SLIM_DISABLE=1`) |
-| `oc presets` | Print configured presets and per-role models |
+| `oc presets` | Print configured presets, resolved per-role models, and cross-family review status |
 | `oc use <preset>` | Atomically switch default `"preset"` in `oh-my-opencode-slim.jsonc` (preserves comments) |
 | `oc doctor` | Verify OpenCode v2, JSONC validity, file modes, service status, and loaded agents |
 | `oc init [args]` | Run `~/.agents/scripts/project-init.py` |
@@ -45,10 +45,14 @@ Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `cu
 | `Enter` | Exit TUI cleanly and launch `opencode --standalone` with the selected preset (or Solo) |
 | `Tab` / `→` / `l` | Cycle to next preset live (no disk write) |
 | `Shift-Tab` / `←` / `h` | Cycle to previous preset live (no disk write) |
+| `e` | Edit preset lineup: pick models (`opencode models --standalone`), variants (`←`/`→`), fallback chains (`f`), clone (`n`), rename (`r`), delete (`x`), `$EDITOR` (`Ctrl-G`), comment-preserving save (`Ctrl-S`) |
+| `M` | Manage custom providers & models in `opencode.jsonc` (`a` add, `e` edit, `x` delete — merge-preserving, `{env:VAR}` / `{file:...}` / `none` only, never literal keys) |
+| `a` | Run native `opencode auth login --standalone` with clean terminal handoff and immediate badge refresh |
 | `d` | Save the selected preset as the global default in `oh-my-opencode-slim.jsonc` |
 | `m` | Toggle Team (`oh-my-opencode-slim`) ↔ Solo (native OpenCode, Slim off) |
-| `s` | Open recent root sessions (`opencode.db`, read-only); `j`/`k`/`↑`/`↓` navigate, `Enter` resumes with `-s <id>` |
+| `s` | Open recent root sessions (`opencode.db`, read-only) with live `/` filter; `Enter` resumes with `-s <id>` |
 | `c` | Open Doctor checks (`✓` / `!` / `✗`); `r` rechecks, `Esc` returns |
+| `?` | Open keybind help overlay |
 | `q` / `Esc` | Quit without launching OpenCode |
 
 ## Presets & Defaults
@@ -57,15 +61,26 @@ Running bare `oc` on an interactive TTY opens a lightweight, zero-dependency `cu
 
 | Preset | Auth Needed | Orchestrator | Oracle | Fixer | Designer | Explorer |
 |---|---|---|---|---|---|---|
-| `balanced` *(default)* | OpenRouter | `claude-sonnet-5.5` | `claude-opus-5.5` | `gpt-6.2-sol` | `gemini-4-hydrogen` | `deepseek-v4.1-flash` |
-| `openai` | OpenAI | `gpt-6.2-sol` | `gpt-6.3-astra` | `gpt-6.2-sol` | `gpt-6.1-terra` | `gpt-6-luna` |
-| `budget` | DeepSeek | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` |
+| `frontier` *(default)* | OpenAI OAuth (`sub`) + DeepSeek / Z.AI | `gpt-6.3-astra` *(+5)* | `glm-5.4` *(+3)* | `gpt-6.3-astra` *(+2)* | `gpt-6.1-terra` *(+3)* | `deepseek-flash` *(+2)* |
+| `plans` | Alibaba + Z.AI + Kimi (`plan`) + DeepSeek / Meta | `qwen4-max` *(+1)* | `glm-5.4` *(+3)* | `deepseek-v4.1-flash` *(+1)* | `qwen3.8-flash` *(+3)* | `glm-5.3-flash` *(+3)* |
+| `deepseek` | DeepSeek API key (`api`) | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` |
+| `openrouter` | OpenRouter API key (`api$`) | `~claude-sonnet-latest` | `~gpt-sol-latest` | `~deepseek-flash-latest` | `~gemini-flash-latest` | `~deepseek-flash-latest` *(+1)* |
+| `api-max` | Anthropic + OpenAI + OpenRouter + DeepSeek (`api$`) | `claude-opus-5-5` *(+2)* | `gpt-6.3-astra` *(+2)* | `claude-sonnet-5-5` *(+2)* | `~gemini-neon-latest` *(+1)* | `deepseek-flash` *(+2)* |
 
 Switch presets per session inside OpenCode with `/preset <name>`.
 
+## Slash Commands
+
+Installed into `~/.config/opencode/commands/`:
+
+- `/remember` — capture session knowledge into persistent wiki
+- `/wiki` — query and maintain `~/.agents/wiki` or project `.agents/wiki`
+- `/wiki-lint` — audit wiki links, stale pages, and structure
+- `/notes` — run the structured `take-notes` audio/video study-notes pipeline
+
 ## Custom / Local Provider Example
 
-Add a custom OpenAI-compatible server directly to `~/.config/opencode/opencode.jsonc` so both `oc` and bare `opencode` see it:
+Add custom OpenAI-compatible servers interactively via `M` inside `oc` or directly in `~/.config/opencode/opencode.jsonc`:
 
 ```jsonc
 "providers": {

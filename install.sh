@@ -16,7 +16,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       echo "Usage: ./install.sh [--dry-run] [--copy] [--migrate-v1]"
       echo "  --dry-run     Print planned actions without writing files"
-      echo "  --copy        Copy AGENTS.md, bin/oc, and commands instead of symlinking"
+      echo "  --copy        Copy AGENTS.md, bin/oc, lib/, and commands instead of symlinking"
       echo "  --migrate-v1  Back up legacy v1 .json/lock files out of $TARGET_DIR"
       exit 0 ;;
     *) echo "error: unknown flag: $1" >&2; exit 2 ;;
@@ -64,15 +64,17 @@ if $MIGRATE_V1; then
   fi
 fi
 
-run mkdir -p "$TARGET_DIR/bin" "$TARGET_DIR/commands" "$BIN_DIR"
+run mkdir -p "$TARGET_DIR/bin" "$TARGET_DIR/lib" "$TARGET_DIR/commands" "$BIN_DIR"
 link_or_copy "$REPO_DIR/AGENTS.md" "$TARGET_DIR/AGENTS.md"
 link_or_copy "$REPO_DIR/bin/oc" "$TARGET_DIR/bin/oc"
-for cmd in remember.md wiki.md wiki-lint.md; do
-  link_or_copy "$REPO_DIR/commands/$cmd" "$TARGET_DIR/commands/$cmd"
+link_or_copy "$REPO_DIR/lib/core.py" "$TARGET_DIR/lib/core.py"
+link_or_copy "$REPO_DIR/lib/tui.py" "$TARGET_DIR/lib/tui.py"
+for cmd in "$REPO_DIR"/commands/*.md; do
+  link_or_copy "$cmd" "$TARGET_DIR/commands/$(basename "$cmd")"
 done
 
 for cfg in opencode.jsonc oh-my-opencode-slim.jsonc; do
-  if [[ -e "$TARGET_DIR/$cfg" ]]; then
+  if [[ -e "$TARGET_DIR/$cfg" || -L "$TARGET_DIR/$cfg" ]]; then
     echo "[keep] $TARGET_DIR/$cfg already exists (leaving customizations intact)"
   else
     run cp "$REPO_DIR/config/$cfg" "$TARGET_DIR/$cfg"
@@ -82,7 +84,7 @@ done
 run ln -sfn "$TARGET_DIR/bin/oc" "$BIN_DIR/oc"
 
 for conflict in opencode.json oh-my-opencode-slim.json; do
-  if [[ -e "$TARGET_DIR/$conflict" ]] && ! $MIGRATE_V1; then
+  if [[ -e "$TARGET_DIR/$conflict" || -L "$TARGET_DIR/$conflict" ]] && ! $MIGRATE_V1; then
     echo "[warn] legacy $TARGET_DIR/$conflict exists; re-run with --migrate-v1 to archive it"
   fi
 done

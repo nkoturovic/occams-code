@@ -1,11 +1,11 @@
 {
   "$schema": "https://unpkg.com/oh-my-opencode-slim@3.0.9/oh-my-opencode-slim.schema.json",
-  "preset": "balanced",
+  "preset": "frontier",
 
   // Native OpenCode v2 async subagents; disable unused optional subsystems.
   "backgroundJobs": { "mode": "native" },
   "freshForIndependentWork": true,
-  "fallback": { "enabled": true, "maxRetries": 3 },
+  "fallback": { "enabled": true, "maxRetries": 2 },
   "interview": { "enabled": false },
   "marketplace": { "enabled": false },
   "companion": { "enabled": false },
@@ -14,29 +14,45 @@
   "disabled_hooks": ["apply-patch"],
 
   "presets": {
-    // Default: single-key OpenRouter preset.
-    "balanced": {
-      "orchestrator": { "model": "openrouter/anthropic/claude-sonnet-5.5", "variant": "high" },
-      "oracle":       { "model": "openrouter/anthropic/claude-opus-5.5",   "variant": "high" },
-      "fixer":        { "model": "openrouter/openai/gpt-6.2-sol",          "variant": "high" },
-      "designer":     { "model": "openrouter/google/gemini-4-hydrogen" },
-      "explorer":     { "model": "openrouter/deepseek/deepseek-v4.1-flash", "variant": "low" }
+    // Default: OpenAI OAuth subscription + cross-family oracle + Pareto explorer (zero api$ default).
+    "frontier": {
+      "orchestrator": { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "high" }, { "id": "openai/gpt-6.2-sol", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "xhigh" }] },
+      "fixer":        { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "high" }, { "id": "openai/gpt-6.2-sol", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "designer":     { "model": [{ "id": "openai/gpt-6.1-terra", "variant": "high" }, { "id": "alibaba-token-plan/qwen3.8-flash", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "explorer":     { "model": [{ "id": "deepseek/deepseek-flash", "variant": "low" }, { "id": "meta/muse-ember-1.1", "variant": "low" }, { "id": "openai/gpt-6-luna", "variant": "low" }] }
     },
-    // Direct OpenAI OAuth or API key preset.
-    "openai": {
-      "orchestrator": { "model": "openai/gpt-6.2-sol",   "variant": "high" },
-      "oracle":       { "model": "openai/gpt-6.3-astra", "variant": "xhigh" },
-      "fixer":        { "model": "openai/gpt-6.2-sol",   "variant": "high" },
-      "designer":     { "model": "openai/gpt-6.1-terra", "variant": "high" },
-      "explorer":     { "model": "openai/gpt-6-luna",    "variant": "low" }
+    // Flat-rate coding/token plans + cross-family oracle + Pareto DeepSeek/Meta.
+    "plans": {
+      "orchestrator": { "model": [{ "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }] },
+      "oracle":       { "model": [{ "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "alibaba-token-plan/qwen4-max", "variant": "xhigh" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "fixer":        { "model": [{ "id": "alibaba-token-plan/deepseek-v4.1-flash", "variant": "high" }, { "id": "deepseek/deepseek-flash", "variant": "high" }] },
+      "designer":     { "model": [{ "id": "alibaba-token-plan/qwen3.8-flash", "variant": "high" }, { "id": "zai-coding-plan/glm-5.4", "variant": "high" }, { "id": "kimi-code-plan-global/k3.1-pro", "variant": "high" }, { "id": "meta/muse-spark-1.3", "variant": "high" }] },
+      "explorer":     { "model": [{ "id": "zai-coding-plan/glm-5.3-flash", "variant": "low" }, { "id": "alibaba-token-plan/qwen3.8-flash", "variant": "low" }, { "id": "meta/muse-ember-1.1", "variant": "low" }, { "id": "deepseek/deepseek-flash", "variant": "low" }] }
     },
-    // Low-cost direct DeepSeek preset.
-    "budget": {
+    // Single-key DeepSeek floating alias (v4.1 Flash > v4 Pro).
+    "deepseek": {
       "orchestrator": { "model": "deepseek/deepseek-flash", "variant": "high" },
       "oracle":       { "model": "deepseek/deepseek-flash", "variant": "high" },
       "fixer":        { "model": "deepseek/deepseek-flash", "variant": "high" },
-      "designer":     { "model": "deepseek/deepseek-flash", "variant": "low" },
+      "designer":     { "model": "deepseek/deepseek-flash", "variant": "high" },
       "explorer":     { "model": "deepseek/deepseek-flash", "variant": "low" }
+    },
+    // Single-key OpenRouter Pareto-smart lineup using floating `~` aliases (api$).
+    "openrouter": {
+      "orchestrator": { "model": "openrouter/~anthropic/claude-sonnet-latest", "variant": "high" },
+      "oracle":       { "model": "openrouter/~openai/gpt-sol-latest", "variant": "xhigh" },
+      "fixer":        { "model": "openrouter/~deepseek/deepseek-flash-latest", "variant": "high" },
+      "designer":     { "model": "openrouter/~google/gemini-flash-latest", "variant": "high" },
+      "explorer":     { "model": [{ "id": "openrouter/~deepseek/deepseek-flash-latest", "variant": "low" }, { "id": "openrouter/meta/muse-ember-1.1", "variant": "low" }] }
+    },
+    // Explicit opt-in pay-per-token frontier APIs (api$).
+    "api-max": {
+      "orchestrator": { "model": [{ "id": "anthropic/claude-opus-5-5", "variant": "high" }, { "id": "openrouter/~anthropic/claude-opus-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
+      "oracle":       { "model": [{ "id": "openai/gpt-6.3-astra", "variant": "xhigh" }, { "id": "openrouter/~openai/gpt-astra-latest", "variant": "xhigh" }, { "id": "openrouter/~google/gemini-neon-latest", "variant": "high" }] },
+      "fixer":        { "model": [{ "id": "anthropic/claude-sonnet-5-5", "variant": "high" }, { "id": "openrouter/~anthropic/claude-sonnet-latest", "variant": "high" }, { "id": "openai/gpt-6.3-astra", "variant": "high" }] },
+      "designer":     { "model": [{ "id": "openrouter/~google/gemini-neon-latest", "variant": "high" }, { "id": "anthropic/claude-sonnet-5-5", "variant": "high" }] },
+      "explorer":     { "model": [{ "id": "deepseek/deepseek-flash", "variant": "low" }, { "id": "openrouter/~deepseek/deepseek-flash-latest", "variant": "low" }, { "id": "meta/muse-ember-1.1", "variant": "low" }] }
     }
   },
 
@@ -44,9 +60,14 @@
     "default_preset": "default",
     "presets": {
       "default": {
-        "claude": { "model": "openrouter/anthropic/claude-opus-5.5", "variant": "high" },
-        "gpt":    { "model": "openrouter/openai/gpt-6.2-sol",        "variant": "high" },
-        "gemini": { "model": "openrouter/google/gemini-4-hydrogen" }
+        "gpt":      { "model": "openai/gpt-6.3-astra",         "variant": "xhigh" },
+        "qwen":     { "model": "alibaba-token-plan/qwen4-max", "variant": "xhigh" },
+        "deepseek": { "model": "deepseek/deepseek-flash",      "variant": "high" }
+      },
+      "api": {
+        "claude": { "model": "anthropic/claude-opus-5-5", "variant": "high" },
+        "gpt":    { "model": "openai/gpt-6.3-astra",      "variant": "xhigh" },
+        "gemini": { "model": "openrouter/~google/gemini-neon-latest", "variant": "high" }
       }
     }
   }
